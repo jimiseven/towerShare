@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ts - Modo Nube</title>
+  <style>
+    * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 320px;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .header img {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+    }
+    .header h1 {
+      font-size: 16px;
+      margin: 0;
+      font-weight: 700;
+    }
+    .header span {
+      font-size: 11px;
+      color: #64748b;
+      display: block;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 4px;
+      margin-top: 8px;
+    }
+    label:first-child { margin-top: 0; }
+    input {
+      width: 100%;
+      padding: 7px 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus { border-color: #2563eb; }
+    button {
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 10px;
+    }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-secondary { background: #e2e8f0; color: #1e293b; }
+    .btn-secondary:hover { background: #cbd5e1; }
+    .btn-danger { background: #fee2e2; color: #b91c1c; }
+    .btn-danger:hover { background: #fecaca; }
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #94a3b8;
+      display: inline-block;
+    }
+    .dot.on { background: #22c55e; }
+    .dot.connecting { background: #f59e0b; }
+    .dot.error { background: #ef4444; }
+    .muted {
+      font-size: 11px;
+      color: #64748b;
+      margin-top: 6px;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .error-msg {
+      color: #dc2626;
+      font-size: 12px;
+      margin-top: 8px;
+      display: none;
+    }
+    .toggle-config {
+      background: none;
+      border: none;
+      color: #2563eb;
+      font-size: 12px;
+      text-align: left;
+      padding: 0;
+      margin-top: 8px;
+      width: auto;
+      cursor: pointer;
+    }
+    .hidden { display: none; }
+    code {
+      background: #f1f5f9;
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <img src="icons/icon48.png" alt="ts" />
+    <div>
+      <h1>ts</h1>
+      <span>Portapapeles en la Nube (Supabase)</span>
+    </div>
+  </div>
+
+  <!-- Vista Login -->
+  <div id="login-view" class="hidden">
+    <div class="card">
+      <label for="username">Usuario</label>
+      <input id="username" type="text" placeholder="ej. jimi (o tu correo)" autocomplete="username" />
+
+      <label for="password">Contraseña</label>
+      <input id="password" type="password" placeholder="••••••••" autocomplete="current-password" />
+
+      <button type="button" id="btn-toggle-supa" class="toggle-config">⚙️ Configurar Supabase (URL y Anon Key)</button>
+
+      <div id="supa-config-box" class="hidden">
+        <label for="supa-url">Supabase URL</label>
+        <input id="supa-url" type="url" placeholder="https://xxxx.supabase.co" />
+
+        <label for="supa-key">Supabase Anon Key</label>
+        <input id="supa-key" type="password" placeholder="eyJhbGciOi..." />
+      </div>
+
+      <button id="btn-login" class="btn-primary">Conectar</button>
+      <div id="login-error" class="error-msg"></div>
+    </div>
+  </div>
+
+  <!-- Vista Conectado -->
+  <div id="active-view" class="hidden">
+    <div class="card">
+      <div class="status-row">
+        <span id="status-dot" class="dot"></span>
+        <span id="status-text">Comprobando estado...</span>
+      </div>
+      <div class="muted">Sesión: <strong id="active-user"></strong></div>
+      <div id="last-sync" class="muted">Sin actividad reciente aún.</div>
+
+      <button id="btn-send-now" class="btn-primary">📋 Enviar portapapeles de Windows ahora</button>
+      <button id="btn-logout" class="btn-danger">Cerrar sesión</button>
+      <div id="active-feedback" class="muted"></div>
+    </div>
+
+    <div class="card">
+      <div class="muted" style="margin-top:0;">
+        <strong>Uso rápido:</strong><br />
+        • En páginas web de Chrome: basta con <code>Ctrl+C</code>.<br />
+        • En Word / Outlook / Windows: copia y presiona <code>Ctrl+Shift+1</code>.<br />
+        • Configura el atajo como <strong>Global</strong> en <code>chrome://extensions/shortcuts</code>.
+      </div>
+    </div>
+  </div>
+
+  <script src="lib/supabase.min.js"></script>
+  <script src="config.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

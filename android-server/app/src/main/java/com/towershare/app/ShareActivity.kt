@@ -6,8 +6,9 @@ import android.os.Bundle
 import android.widget.Toast
 
 /**
- * Actividad sin interfaz (Theme.NoDisplay) para manejar el menú "Compartir" de Android (ACTION_SEND).
- * Envía el texto recibido directamente a la PC por el socket Bluetooth.
+ * Actividad transparente para manejar el menú "Compartir" de Android (ACTION_SEND).
+ * Envía el texto recibido hacia Windows por Bluetooth o por la Nube (Supabase)
+ * según el servicio o modo que esté activo.
  */
 class ShareActivity : Activity() {
 
@@ -17,11 +18,23 @@ class ShareActivity : Activity() {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrEmpty()) {
-                val sent = BluetoothServerService.sendText(sharedText)
-                if (sent) {
-                    Toast.makeText(this, getString(R.string.toast_sent_to_windows), Toast.LENGTH_SHORT).show()
+                val store = CloudSessionStore(this)
+                val useCloud = CloudSyncService.isRunning ||
+                    (!BluetoothServerService.isRunning && store.syncMode == CloudSessionStore.MODE_CLOUD)
+
+                if (useCloud) {
+                    if (!store.hasSupabaseConfig() || !store.hasSavedSession()) {
+                        Toast.makeText(this, getString(R.string.toast_cloud_no_session), Toast.LENGTH_LONG).show()
+                    } else {
+                        CloudSyncService.sendTextAsync(applicationContext, sharedText)
+                    }
                 } else {
-                    Toast.makeText(this, getString(R.string.toast_not_connected), Toast.LENGTH_LONG).show()
+                    val sent = BluetoothServerService.sendText(sharedText)
+                    if (sent) {
+                        Toast.makeText(this, getString(R.string.toast_sent_to_windows), Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, getString(R.string.toast_not_connected), Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }

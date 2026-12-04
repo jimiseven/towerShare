@@ -10,9 +10,15 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
 
+    <!-- Permisos de Red y Nube (Modo Supabase / ts) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <!-- Permisos de Servicio en Primer Plano y Notificaciones (Android 13+ y 14+) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Permiso especial para Opción B (Superposición de pantalla para inyectar al portapapeles sin foco previo) -->
@@ -43,12 +49,21 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Actividad invisible para enviar texto a Windows mediante el menú Compartir (ACTION_SEND) -->
+        <!-- Servicio en primer plano para Modo Nube (Supabase Realtime WebSocket) -->
+        <service
+            android:name=".CloudSyncService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Actividad transparente para enviar texto a Windows mediante el menú Compartir (ACTION_SEND) -->
         <activity
             android:name=".ShareActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
             android:label="@string/share_to_windows"
-            android:theme="@android:style/Theme.NoDisplay">
+            android:theme="@style/Theme.TowerShare.Transparent">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

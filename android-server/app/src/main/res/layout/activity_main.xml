@@ -22,13 +22,40 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Sincronización de Portapapeles con Windows"
+            android:text="Sincronización de Portapapeles (Bluetooth Offline / Nube ts)"
             android:textSize="14sp"
             android:textColor="#666666"
-            android:layout_marginBottom="16dp" />
+            android:layout_marginBottom="14dp" />
 
-        <!-- Tarjeta de Estado del Servidor -->
+        <!-- Selector de Modo -->
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/toggleMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:singleSelection="true"
+            app:selectionRequired="true"
+            android:layout_marginBottom="16dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnModeBluetooth"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Bluetooth (Offline)" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnModeCloud"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Nube (ts / Chrome)" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <!-- Tarjeta Modo Bluetooth -->
         <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardBluetooth"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             app:cardCornerRadius="12dp"
@@ -44,7 +71,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Estado de Conexión"
+                    android:text="Modo Bluetooth (App de Windows)"
                     android:textStyle="bold"
                     android:textSize="16sp"
                     android:textColor="@color/black" />
@@ -78,7 +105,168 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Tarjeta de Permiso Especial (Opción B) -->
+        <!-- Tarjeta Modo Nube (Supabase + Extensión Chrome ts) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardCloud"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:cardCornerRadius="12dp"
+            app:cardElevation="2dp"
+            android:visibility="gone"
+            android:layout_marginBottom="16dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Modo Nube (Extensión Chrome ts)"
+                    android:textStyle="bold"
+                    android:textSize="16sp"
+                    android:textColor="@color/black" />
+
+                <TextView
+                    android:id="@+id/tvCloudStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Sin sesión activa"
+                    android:textColor="@color/status_orange"
+                    android:textStyle="bold"
+                    android:textSize="15sp"
+                    android:layout_marginTop="6dp" />
+
+                <TextView
+                    android:id="@+id/tvCloudUser"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    android:textSize="13sp"
+                    android:textColor="#555555"
+                    android:layout_marginTop="2dp" />
+
+                <!-- Contenedor Login / Config Supabase -->
+                <LinearLayout
+                    android:id="@+id/layoutCloudLogin"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:layout_marginTop="10dp">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Usuario (o correo)">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/etCloudUsername"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textEmailAddress" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:hint="Contraseña">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/etCloudPassword"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textPassword" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnToggleSupabaseConfig"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="⚙️ Configurar Supabase (URL y Anon Key)"
+                        android:layout_marginTop="4dp" />
+
+                    <LinearLayout
+                        android:id="@+id/layoutSupabaseConfig"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:hint="Supabase URL (https://xxx.supabase.co)">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etSupabaseUrl"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="textUri" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:hint="Supabase Anon Key">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etSupabaseKey"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="textPassword" />
+                        </com.google.android.material.textfield.TextInputLayout>
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCloudLogin"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Iniciar Sesión y Conectar Nube"
+                        android:layout_marginTop="10dp" />
+                </LinearLayout>
+
+                <!-- Contenedor Sesión Activa -->
+                <LinearLayout
+                    android:id="@+id/layoutCloudControls"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone"
+                    android:layout_marginTop="10dp">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnToggleCloudService"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/btn_start_cloud" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnBatteryOptimization"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="🔋 Evitar ahorro de batería (Doze)"
+                        android:layout_marginTop="6dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCloudLogout"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/status_red"
+                        android:text="Cerrar Sesión en la Nube"
+                        android:layout_marginTop="4dp" />
+                </LinearLayout>
+
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Tarjeta de Permiso Especial (Copia Automática) -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardOverlay"
             android:layout_width="match_parent"
@@ -155,7 +343,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="1. Empareja este celular con tu PC desde Ajustes de Bluetooth.\n2. Inicia este servidor y dale 'Conectar' en la app de Windows.\n3. Desde Windows: Haz Ctrl+C en cualquier texto y se copiará automáticamente aquí.\n4. Desde Android: Selecciona cualquier texto, dale a 'Compartir' y elige 'Enviar a PC (TowerShare)'."
+                    android:text="• Modo Bluetooth: Empareja tu celular con Windows, inicia el servidor y conecta desde la app de escritorio.\n• Modo Nube (ts): Inicia sesión con tu cuenta Supabase para sincronizar por internet con la extensión 'ts' de Chrome (Ctrl+C en Chrome o Ctrl+Shift+1 en Windows).\n• Desde Android hacia PC: Selecciona cualquier texto, pulsa 'Compartir' y elige 'Enviar a PC (TowerShare)'."
                     android:textSize="13sp"
                     android:textColor="#444444"
                     android:lineSpacingExtra="4dp"

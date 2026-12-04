@@ -1,28 +1,43 @@
 package com.towershare.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.towershare.app.databinding.ActivityMainBinding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
+    private lateinit var sessionStore: CloudSessionStore
+    private lateinit var syncManager: SupabaseSyncManager
+
+    private var pendingStartCloudAfterPermission = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val allGranted = permissions.entries.all { it.value }
-        if (allGranted) {
-            startServerService()
+        if (pendingStartCloudAfterPermission) {
+            pendingStartCloudAfterPermission = false
+            startCloudService()
+        } else if (allGranted) {
+            startBluetoothService()
         } else {
             Toast.makeText(this, getString(R.string.perm_bt_needed), Toast.LENGTH_LONG).show()
         }
@@ -33,21 +48,29 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        sessionStore = CloudSessionStore(this)
+        syncManager = SupabaseSyncManager(this)
+
+        initModeSelection()
         setupListeners()
-        updateUiState(
-            BluetoothServerService.isRunning,
-            BluetoothServerService.isConnected,
-            BluetoothServerService.connectedDeviceName
-        )
+        refreshAllStates()
     }
 
     override fun onResume() {
         super.onResume()
         checkOverlayPermissionStatus()
+        updateBatteryButtonStatus()
+        refreshAllStates()
 
         BluetoothServerService.onStateChanged = { running, connected, deviceName ->
             runOnUiThread {
-                updateUiState(running, connected, deviceName)
+                updateBluetoothUiState(running, connected, deviceName)
+            }
+        }
+
+        CloudSyncService.onStateChanged = { running, connected, message ->
+            runOnUiThread {
+                updateCloudUiState(running, connected, message)
             }
         }
     }
@@ -55,17 +78,85 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         BluetoothServerService.onStateChanged = null
+        CloudSyncService.onStateChanged = null
+    }
+
+    private fun initModeSelection() {
+        val checkedId = if (sessionStore.syncMode == CloudSessionStore.MODE_CLOUD) {
+            R.id.btnModeCloud
+        } else {
+            R.id.btnModeBluetooth
+        }
+        binding.toggleMode.check(checkedId)
+        applyModeVisibility(sessionStore.syncMode)
+
+        binding.etSupabaseUrl.setText(sessionStore.supabaseUrl)
+        binding.etSupabaseKey.setText(sessionStore.supabaseAnonKey)
+        binding.etCloudUsername.setText(sessionStore.username)
+
+        if (!sessionStore.hasSupabaseConfig()) {
+            binding.layoutSupabaseConfig.visibility = View.VISIBLE
+        }
+    }
+
+    private fun applyModeVisibility(mode: String) {
+        if (mode == CloudSessionStore.MODE_CLOUD) {
+            binding.cardBluetooth.visibility = View.GONE
+            binding.cardCloud.visibility = View.VISIBLE
+        } else {
+            binding.cardBluetooth.visibility = View.VISIBLE
+            binding.cardCloud.visibility = View.GONE
+        }
     }
 
     private fun setupListeners() {
+        binding.toggleMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val newMode = if (checkedId == R.id.btnModeCloud) {
+                CloudSessionStore.MODE_CLOUD
+            } else {
+                CloudSessionStore.MODE_BLUETOOTH
+            }
+            sessionStore.syncMode = newMode
+            applyModeVisibility(newMode)
+        }
+
+        // --- Modo Bluetooth ---
         binding.btnToggleService.setOnClickListener {
             if (BluetoothServerService.isRunning) {
-                stopServerService()
+                stopBluetoothService()
             } else {
-                checkAndStartService()
+                ensureOverlayBeforeStarting { checkAndStartBluetoothService() }
             }
         }
 
+        // --- Modo Nube ---
+        binding.btnToggleSupabaseConfig.setOnClickListener {
+            binding.layoutSupabaseConfig.visibility =
+                if (binding.layoutSupabaseConfig.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+
+        binding.btnCloudLogin.setOnClickListener {
+            performCloudLogin()
+        }
+
+        binding.btnToggleCloudService.setOnClickListener {
+            if (CloudSyncService.isRunning) {
+                stopCloudService()
+            } else {
+                ensureOverlayBeforeStarting { checkAndStartCloudService() }
+            }
+        }
+
+        binding.btnBatteryOptimization.setOnClickListener {
+            requestIgnoreBatteryOptimizations()
+        }
+
+        binding.btnCloudLogout.setOnClickListener {
+            performCloudLogout()
+        }
+
+        // --- Permisos y ajustes ---
         binding.btnGrantOverlay.setOnClickListener {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -80,23 +171,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkOverlayPermissionStatus() {
-        if (Settings.canDrawOverlays(this)) {
-            binding.tvOverlayStatus.text = "Estado: Concedido (Copia Automática Activa) \u2705"
-            binding.tvOverlayStatus.setTextColor(ContextCompat.getColor(this, R.color.status_green))
-            binding.btnGrantOverlay.isEnabled = false
-            binding.btnGrantOverlay.text = "Permiso Concedido"
-        } else {
-            binding.tvOverlayStatus.text = "Estado: Pendiente de autorización \u26A0\uFE0F"
-            binding.tvOverlayStatus.setTextColor(ContextCompat.getColor(this, R.color.status_orange))
-            binding.btnGrantOverlay.isEnabled = true
-            binding.btnGrantOverlay.text = getString(R.string.btn_grant_overlay)
-        }
-    }
-
-    private fun checkAndStartService() {
+    private fun ensureOverlayBeforeStarting(onContinue: () -> Unit) {
         if (!Settings.canDrawOverlays(this)) {
-            androidx.appcompat.app.AlertDialog.Builder(this)
+            AlertDialog.Builder(this)
                 .setTitle("Copia Automática en Segundo Plano")
                 .setMessage("Para que el texto enviado desde tu computadora se copie automáticamente en este celular sin tener que abrir la app, autoriza el permiso 'Aparecer encima'.\n\n¿Deseas activarlo ahora?")
                 .setPositiveButton("Activar Permiso") { _, _ ->
@@ -107,15 +184,68 @@ class MainActivity : AppCompatActivity() {
                     startActivity(intent)
                 }
                 .setNegativeButton("Continuar") { _, _ ->
-                    proceedWithRuntimePermissions()
+                    onContinue()
                 }
                 .show()
         } else {
-            proceedWithRuntimePermissions()
+            onContinue()
         }
     }
 
-    private fun proceedWithRuntimePermissions() {
+    private fun performCloudLogin() {
+        val url = binding.etSupabaseUrl.text?.toString()?.trim()?.trimEnd('/') ?: ""
+        val key = binding.etSupabaseKey.text?.toString()?.trim() ?: ""
+        val user = binding.etCloudUsername.text?.toString()?.trim() ?: ""
+        val password = binding.etCloudPassword.text?.toString() ?: ""
+
+        if (url.isEmpty() || key.isEmpty()) {
+            binding.layoutSupabaseConfig.visibility = View.VISIBLE
+            Toast.makeText(this, "Ingresa la URL y Anon Key de Supabase.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (user.isEmpty() || password.isEmpty()) {
+            Toast.makeText(this, "Ingresa tu usuario y contraseña.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        binding.btnCloudLogin.isEnabled = false
+        binding.btnCloudLogin.text = "Conectando..."
+
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    syncManager.login(url, key, user, password)
+                }
+                binding.etCloudPassword.setText("")
+                Toast.makeText(this@MainActivity, "Sesión iniciada correctamente", Toast.LENGTH_SHORT).show()
+                refreshAllStates()
+                ensureOverlayBeforeStarting { checkAndStartCloudService() }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Error al iniciar sesión: ${e.message ?: "Verifica credenciales"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                binding.btnCloudLogin.isEnabled = true
+                binding.btnCloudLogin.text = "Iniciar Sesión y Conectar Nube"
+            }
+        }
+    }
+
+    private fun performCloudLogout() {
+        stopCloudService()
+        lifecycleScope.launch(Dispatchers.IO) {
+            syncManager.logout()
+            withContext(Dispatchers.Main) {
+                refreshAllStates()
+                Toast.makeText(this@MainActivity, "Sesión cerrada", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun checkAndStartBluetoothService() {
         val permissionsToRequest = mutableListOf<String>()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -134,13 +264,28 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (permissionsToRequest.isNotEmpty()) {
+            pendingStartCloudAfterPermission = false
             permissionLauncher.launch(permissionsToRequest.toTypedArray())
         } else {
-            startServerService()
+            startBluetoothService()
         }
     }
 
-    private fun startServerService() {
+    private fun checkAndStartCloudService() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingStartCloudAfterPermission = true
+            permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        } else {
+            startCloudService()
+        }
+    }
+
+    private fun startBluetoothService() {
+        if (CloudSyncService.isRunning) {
+            stopCloudService()
+        }
         val intent = Intent(this, BluetoothServerService::class.java).apply {
             action = BluetoothServerService.ACTION_START
         }
@@ -151,14 +296,88 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun stopServerService() {
+    private fun stopBluetoothService() {
         val intent = Intent(this, BluetoothServerService::class.java).apply {
             action = BluetoothServerService.ACTION_STOP
         }
         startService(intent)
     }
 
-    private fun updateUiState(running: Boolean, connected: Boolean, deviceName: String?) {
+    private fun startCloudService() {
+        if (BluetoothServerService.isRunning) {
+            stopBluetoothService()
+        }
+        val intent = Intent(this, CloudSyncService::class.java).apply {
+            action = CloudSyncService.ACTION_START
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+
+    private fun stopCloudService() {
+        val intent = Intent(this, CloudSyncService::class.java).apply {
+            action = CloudSyncService.ACTION_STOP
+        }
+        startService(intent)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+            try {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+    }
+
+    private fun updateBatteryButtonStatus() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            binding.btnBatteryOptimization.isEnabled = false
+            binding.btnBatteryOptimization.text = "🔋 Ahorro de batería desactivado ✅"
+        } else {
+            binding.btnBatteryOptimization.isEnabled = true
+            binding.btnBatteryOptimization.text = "🔋 Evitar ahorro de batería (Doze)"
+        }
+    }
+
+    private fun checkOverlayPermissionStatus() {
+        if (Settings.canDrawOverlays(this)) {
+            binding.tvOverlayStatus.text = "Estado: Concedido (Copia Automática Activa) \u2705"
+            binding.tvOverlayStatus.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+            binding.btnGrantOverlay.isEnabled = false
+            binding.btnGrantOverlay.text = "Permiso Concedido"
+        } else {
+            binding.tvOverlayStatus.text = "Estado: Pendiente de autorización \u26A0\uFE0F"
+            binding.tvOverlayStatus.setTextColor(ContextCompat.getColor(this, R.color.status_orange))
+            binding.btnGrantOverlay.isEnabled = true
+            binding.btnGrantOverlay.text = getString(R.string.btn_grant_overlay)
+        }
+    }
+
+    private fun refreshAllStates() {
+        updateBluetoothUiState(
+            BluetoothServerService.isRunning,
+            BluetoothServerService.isConnected,
+            BluetoothServerService.connectedDeviceName
+        )
+        updateCloudUiState(
+            CloudSyncService.isRunning,
+            CloudSyncService.isConnected,
+            CloudSyncService.statusText
+        )
+    }
+
+    private fun updateBluetoothUiState(running: Boolean, connected: Boolean, deviceName: String?) {
         if (!running) {
             binding.tvStatus.text = getString(R.string.status_server_stopped)
             binding.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_red))
@@ -174,6 +393,37 @@ class MainActivity : AppCompatActivity() {
             binding.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_orange))
             binding.tvDevice.text = "Esperando que presiones 'Conectar' en la app de Windows"
             binding.btnToggleService.text = getString(R.string.btn_stop_service)
+        }
+    }
+
+    private fun updateCloudUiState(running: Boolean, connected: Boolean, message: String) {
+        val loggedIn = sessionStore.hasSupabaseConfig() && sessionStore.hasSavedSession()
+
+        if (!loggedIn) {
+            binding.layoutCloudLogin.visibility = View.VISIBLE
+            binding.layoutCloudControls.visibility = View.GONE
+            binding.tvCloudStatus.text = "Sin sesión activa"
+            binding.tvCloudStatus.setTextColor(ContextCompat.getColor(this, R.color.status_orange))
+            binding.tvCloudUser.text = "Configura tu proyecto Supabase e inicia sesión."
+            return
+        }
+
+        binding.layoutCloudLogin.visibility = View.GONE
+        binding.layoutCloudControls.visibility = View.VISIBLE
+        binding.tvCloudUser.text = "Usuario: ${sessionStore.username.ifEmpty { "Autenticado" }}"
+
+        if (!running) {
+            binding.tvCloudStatus.text = "Servicio Nube detenido"
+            binding.tvCloudStatus.setTextColor(ContextCompat.getColor(this, R.color.status_red))
+            binding.btnToggleCloudService.text = getString(R.string.btn_start_cloud)
+        } else if (connected) {
+            binding.tvCloudStatus.text = message
+            binding.tvCloudStatus.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+            binding.btnToggleCloudService.text = getString(R.string.btn_stop_cloud)
+        } else {
+            binding.tvCloudStatus.text = message
+            binding.tvCloudStatus.setTextColor(ContextCompat.getColor(this, R.color.status_orange))
+            binding.btnToggleCloudService.text = getString(R.string.btn_stop_cloud)
         }
     }
 }

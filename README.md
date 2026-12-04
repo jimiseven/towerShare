@@ -24,6 +24,34 @@
   TowerShare recuerda permanentemente el último celular conectado y se reconecta automáticamente en segundo plano. Si necesitas volver a abrir la ventana de configuración, basta con presionar el atajo o hacer clic nuevamente en el ejecutable/acceso directo; el proceso invisible detectará la llamada y abrirá la pantalla de inmediato.
 * **Instalador Autónomo (Self-Contained):**  
   Incluye `TowerShare_Setup.exe`, un instalador autónomo que instala la aplicación de forma permanente en tu usuario, crea los accesos directos, permite iniciar con Windows y luego puedes borrar el instalador sin problemas.
+* **Modo Nube por Internet (`ts` Chrome Extension + Supabase):**  
+  Además del modo Bluetooth offline en Windows, incluye la extensión de Chrome **`ts`** (Manifest V3) y soporte integrado en Android para sincronizar por internet en tiempo real (~100–300 ms) sin instalar ejecutables en Windows.
+
+---
+
+## ☁️ Modo Nube (`ts` Extensión de Chrome + Supabase)
+
+### 1. Configurar Supabase (una sola vez)
+1. Crea un proyecto gratuito en [Supabase](https://supabase.com/).
+2. Abre **SQL Editor** y ejecuta el archivo [`supabase/schema.sql`](supabase/schema.sql) (crea `clipboard_sync`, `keep_alive`, políticas RLS y activa Realtime).
+3. Ve a **Authentication -> Providers -> Email**: desactiva **"Confirm email"** y **"Allow new users to sign up"**.
+4. Ve a **Authentication -> Users -> Add user** y crea tu usuario usando el dominio interno `@ts.local` (ej. `jimi@ts.local` y tu contraseña; en el login solo tendrás que escribir `jimi`).
+5. Copia tu **Project URL** (`https://xxxx.supabase.co`) y tu **Anon Key** (`Settings -> API`).
+
+### 2. Instalar la Extensión **`ts`** en Chrome
+1. Abre `chrome://extensions/` y activa el **Modo de desarrollador**.
+2. Pulsa **"Cargar descomprimida"** y selecciona la carpeta `chrome-ts/`.
+3. Ve a `chrome://extensions/shortcuts` y asegúrate de que el comando de **`ts`** (`Ctrl+Shift+1`) esté configurado como **Global** para poder enviar texto desde Word, Bloc de notas o cualquier programa de Windows.
+4. Abre el ícono de **`ts`**, pega tu **Supabase URL**, tu **Anon Key**, tu **Usuario** y **Contraseña**, y pulsa **Conectar**.
+
+### 3. Activar Modo Nube en Android
+1. Instala el archivo `TowerShare.apk` actualizado.
+2. En la parte superior selecciona **"Nube (ts / Chrome)"**.
+3. Configura tu **Supabase URL / Anon Key** e inicia sesión con el mismo usuario y contraseña.
+4. *(Opcional)* Pulsa **"Evitar ahorro de batería (Doze)"** para mantener la conexión WebSocket estable con la pantalla apagada.
+
+### 4. Keep-Alive Anti-Pausa (GitHub Actions)
+Para evitar que Supabase pause el proyecto tras 7 días de inactividad, el workflow [`.github/workflows/supabase-keep-alive.yml`](.github/workflows/supabase-keep-alive.yml) consulta `keep_alive` cada 3 días. Solo añade los Secrets `SUPABASE_URL` y `SUPABASE_ANON_KEY` en tu repositorio de GitHub (`Settings -> Secrets and variables -> Actions`).
 
 ---
 

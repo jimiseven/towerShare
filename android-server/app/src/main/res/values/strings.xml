@@ -10,8 +10,10 @@
     <string name="status_server_stopped">Servidor detenido</string>
     <string name="status_connected">Conectado a PC: %s</string>
 
-    <string name="btn_start_service">Iniciar Servidor</string>
-    <string name="btn_stop_service">Detener Servidor</string>
+    <string name="btn_start_service">Iniciar Servidor Bluetooth</string>
+    <string name="btn_stop_service">Detener Servidor Bluetooth</string>
+    <string name="btn_start_cloud">Iniciar Servicio Nube</string>
+    <string name="btn_stop_cloud">Detener Servicio Nube</string>
     <string name="btn_grant_overlay">Autorizar \"Aparecer encima\"</string>
     <string name="btn_bt_settings">Abrir Ajustes Bluetooth</string>
 
@@ -21,4 +23,7 @@
     <string name="perm_bt_needed">Se requieren permisos de Bluetooth para sincronizar.</string>
     <string name="toast_sent_to_windows">Enviado a Windows por Bluetooth</string>
     <string name="toast_not_connected">TowerShare no está conectado a Windows</string>
+    <string name="toast_sent_to_cloud">Enviado a la Nube (ts)</string>
+    <string name="toast_cloud_error">Error al enviar a Supabase</string>
+    <string name="toast_cloud_no_session">Inicia sesión en Modo Nube dentro de TowerShare</string>
 </resources>
