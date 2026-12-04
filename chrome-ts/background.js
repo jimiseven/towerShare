@@ -120,7 +120,8 @@ async function sendTextDirect(text, allowRapidDuplicate = false) {
   }
 
   const now = Date.now();
-  if (!allowRapidDuplicate && clean === lastSentText && now - lastSentAt < 250) {
+  // Filtrar solo dobles disparos de la misma pulsación (<180ms)
+  if (clean === lastSentText && now - lastSentAt < (allowRapidDuplicate ? 150 : 250)) {
     return { ok: true, skipped: true };
   }
 
@@ -368,10 +369,82 @@ async function readClipboardAndSend() {
   }
 }
 
-// Atajo global (Ctrl+Shift+1 por defecto)
-chrome.commands.onCommand.addListener(async (command) => {
-  if (command !== "send-windows-clipboard") return;
-  await readClipboardAndSend();
+async function sendSelectionFromActiveTab(tab) {
+  let targetTab = tab;
+  if (!targetTab?.id) {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+    targetTab = active;
+  }
+
+  const url = targetTab?.url || "";
+  const isRestricted =
+    url.startsWith("chrome://") ||
+    url.startsWith("edge://") ||
+    url.startsWith("devtools://") ||
+    url.startsWith("chrome-extension://");
+
+  if (targetTab?.id && !isRestricted) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: targetTab.id, allFrames: true },
+        func: async () => {
+          // 1. Selección en input / textarea / Shadow DOM
+          let el = document.activeElement;
+          while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+            el = el.shadowRoot.activeElement;
+          }
+          if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) {
+            try {
+              const s = el.selectionStart;
+              const e = el.selectionEnd;
+              if (typeof s === "number" && typeof e === "number" && e > s) {
+                const txt = (el.value || "").slice(s, e);
+                if (txt.trim()) return { text: txt, priority: 2 };
+              }
+            } catch (_) {}
+          }
+
+          // 2. Selección normal en el documento
+          try {
+            const sel = window.getSelection()?.toString();
+            if (sel && sel.trim()) return { text: sel, priority: 2 };
+          } catch (_) {}
+
+          // 3. Respaldo: portapapeles si el documento tiene foco
+          if (document.hasFocus() && navigator.clipboard?.readText) {
+            try {
+              const clip = await navigator.clipboard.readText();
+              if (clip && clip.trim()) return { text: clip, priority: 1 };
+            } catch (_) {}
+          }
+          return null;
+        }
+      });
+
+      const candidates = (results || [])
+        .map((r) => r?.result)
+        .filter((r) => r && r.text && r.text.trim())
+        .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+
+      if (candidates.length > 0) {
+        return await sendTextDirect(candidates[0].text, true);
+      }
+    } catch (err) {
+      console.warn("[ts] Error leyendo selección de pestaña activa:", err);
+    }
+  }
+
+  // Último respaldo: leer portapapeles desde offscreen
+  return await readClipboardAndSend();
+}
+
+// Atajos de teclado (Alt+V en Chrome y Ctrl+Shift+1 global)
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command === "send-selection-alt-v") {
+    await sendSelectionFromActiveTab(tab);
+  } else if (command === "send-windows-clipboard") {
+    await readClipboardAndSend();
+  }
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

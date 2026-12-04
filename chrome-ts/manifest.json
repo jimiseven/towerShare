@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ts",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "ts - Sincronización de portapapeles en tiempo real entre Windows y Android vía Supabase.",
   "icons": {
     "16": "icons/icon16.png",
@@ -9,6 +9,8 @@
     "128": "icons/icon128.png"
   },
   "permissions": [
+    "activeTab",
+    "scripting",
     "clipboardRead",
     "clipboardWrite",
     "offscreen",
@@ -49,11 +51,17 @@
     }
   ],
   "commands": {
+    "send-selection-alt-v": {
+      "suggested_key": {
+        "default": "Alt+V"
+      },
+      "description": "Enviar texto seleccionado (o portapapeles) a Android"
+    },
     "send-windows-clipboard": {
       "suggested_key": {
         "default": "Ctrl+Shift+1"
       },
-      "description": "Enviar portapapeles actual de Windows a Android",
+      "description": "Enviar portapapeles de Windows a Android (Global)",
       "global": true
     }
   }
