@@ -146,6 +146,18 @@ async function sendTextDirect(text, allowRapidDuplicate = false) {
   lastSentAt = now;
   const nowIso = new Date().toISOString();
 
+  // Vía rápida 1: Broadcast en RAM por WebSocket ya conectado (~30-80ms hasta Android)
+  chrome.runtime.sendMessage({
+    target: "offscreen",
+    action: "SEND_BROADCAST",
+    payload: {
+      content: clean,
+      source_device: "chrome",
+      updated_at: nowIso
+    }
+  }).catch(() => {});
+
+  // Vía 2 (en paralelo): Persistencia REST en PostgreSQL con el mismo updated_at
   const doUpsert = async (accessToken) => {
     return await fetch(`${state.supabaseUrl}/rest/v1/clipboard_sync?on_conflict=user_id`, {
       method: "POST",
@@ -384,6 +396,19 @@ async function sendSelectionFromActiveTab(tab) {
     url.startsWith("chrome-extension://");
 
   if (targetTab?.id && !isRestricted) {
+    // Ruta ultra-rápida (<1ms): consultar directo al content script residente sin reinyectar scripts
+    try {
+      const fastRes = await chrome.tabs.sendMessage(targetTab.id, {
+        target: "content",
+        action: "READ_SELECTION_FAST"
+      });
+      if (fastRes?.text && fastRes.text.trim()) {
+        return await sendTextDirect(fastRes.text, true);
+      }
+    } catch (_) {
+      // Tab abierta antes de recargar la extensión: usar scripting.executeScript como respaldo
+    }
+
     try {
       const results = await chrome.scripting.executeScript({
         target: { tabId: targetTab.id, allFrames: true },

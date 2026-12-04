@@ -12,6 +12,8 @@ import io.github.jan.supabase.postgrest.query.filter.FilterOperator
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.Realtime
 import io.github.jan.supabase.realtime.RealtimeChannel
+import io.github.jan.supabase.realtime.broadcast
+import io.github.jan.supabase.realtime.broadcastFlow
 import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.decodeRecord
 import io.github.jan.supabase.realtime.postgresChangeFlow
@@ -19,11 +21,14 @@ import io.github.jan.supabase.realtime.realtime
 import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Instant
+import java.time.OffsetDateTime
 
 @Serializable
 data class ClipboardSyncRow(
@@ -33,8 +38,15 @@ data class ClipboardSyncRow(
     @SerialName("updated_at") val updatedAt: String? = null
 )
 
+@Serializable
+data class ClipboardBroadcastPayload(
+    val content: String,
+    @SerialName("source_device") val sourceDevice: String,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
 /**
- * Gestiona la conexión de Supabase (Auth + Postgrest + Realtime WebSocket)
+ * Gestiona la conexión de Supabase (Auth + Postgrest + Realtime Broadcast/DB)
  * usando sesiones persistentes cifradas en CloudSessionStore.
  */
 class SupabaseSyncManager(context: Context) {
@@ -44,6 +56,7 @@ class SupabaseSyncManager(context: Context) {
     private var client: SupabaseClient? = null
     private var configuredSignature: String? = null
     private var activeChannel: RealtimeChannel? = null
+    private var broadcastJob: Job? = null
     private var changeJob: Job? = null
     private var statusJob: Job? = null
 
@@ -54,6 +67,9 @@ class SupabaseSyncManager(context: Context) {
     @Volatile
     var lastSentText: String? = null
         private set
+
+    @Volatile
+    private var lastProcessedEpochMs: Long = 0L
 
     private fun getOrCreateClient(): SupabaseClient {
         val url = store.supabaseUrl
@@ -87,7 +103,6 @@ class SupabaseSyncManager(context: Context) {
         store.supabaseAnonKey = anonKey
         val email = CloudSessionStore.normalizeEmail(rawUsername)
 
-        // Reiniciar cliente si cambió la URL/Key
         client = null
         configuredSignature = null
 
@@ -124,23 +139,79 @@ class SupabaseSyncManager(context: Context) {
     }
 
     suspend fun upsertClipboard(text: String): Boolean {
-        if (text == lastReceivedText) {
-            return true
-        }
         val userId = ensureSessionLoaded() ?: return false
         val supabase = getOrCreateClient()
 
         lastSentText = text
+        val nowIso = Instant.now().toString()
+        val channel = activeChannel
+        val broadcastPayload = ClipboardBroadcastPayload(
+            content = text,
+            sourceDevice = "android",
+            updatedAt = nowIso
+        )
         val row = ClipboardSyncRow(
             userId = userId,
             content = text,
             sourceDevice = "android",
-            updatedAt = Instant.now().toString()
+            updatedAt = nowIso
         )
-        supabase.from("clipboard_sync").upsert(row) {
-            onConflict = "user_id"
+
+        coroutineScope {
+            // Vía rápida 1: Broadcast en RAM por WebSocket ya conectado (~30-80ms)
+            val broadcastDeferred = async {
+                if (channel != null && channel.status.value == RealtimeChannel.Status.SUBSCRIBED) {
+                    try {
+                        channel.broadcast("clip", broadcastPayload)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            // Vía 2: Persistencia REST de respaldo con el mismo updated_at
+            val upsertDeferred = async {
+                supabase.from("clipboard_sync").upsert(row) {
+                    onConflict = "user_id"
+                }
+            }
+            broadcastDeferred.await()
+            upsertDeferred.await()
         }
         return true
+    }
+
+    private fun parseEpochMillis(updatedAt: String?): Long? {
+        if (updatedAt.isNullOrBlank()) return null
+        return try {
+            OffsetDateTime.parse(updatedAt).toInstant().toEpochMilli()
+        } catch (_: Exception) {
+            try {
+                Instant.parse(updatedAt).toEpochMilli()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    @Synchronized
+    private fun handleIncomingClip(
+        content: String,
+        sourceDevice: String,
+        updatedAt: String?,
+        onTextReceived: (String) -> Unit
+    ) {
+        if (sourceDevice == "android" || content.isEmpty()) return
+
+        val epochMs = parseEpochMillis(updatedAt)
+        if (epochMs != null) {
+            if (epochMs < lastProcessedEpochMs) return
+            if (epochMs == lastProcessedEpochMs && content == lastReceivedText) return
+            lastProcessedEpochMs = epochMs
+        } else if (content == lastReceivedText) {
+            return
+        }
+
+        lastReceivedText = content
+        onTextReceived(content)
     }
 
     suspend fun connectRealtime(
@@ -154,9 +225,26 @@ class SupabaseSyncManager(context: Context) {
 
         disconnectRealtime()
 
-        val channel = supabase.realtime.channel("clipboard-sync-$userId")
+        val channel = supabase.realtime.channel("clipboard-sync-$userId") {
+            broadcast {
+                receiveOwnBroadcasts = false
+                acknowledgeBroadcasts = false
+            }
+        }
         activeChannel = channel
 
+        // Flujo rápido 1: Broadcast directo en RAM (~30-80ms)
+        val broadcastFlow = channel.broadcastFlow<ClipboardBroadcastPayload>("clip")
+        broadcastJob = broadcastFlow.onEach { payload ->
+            handleIncomingClip(
+                content = payload.content,
+                sourceDevice = payload.sourceDevice,
+                updatedAt = payload.updatedAt,
+                onTextReceived = onTextReceived
+            )
+        }.launchIn(scope)
+
+        // Flujo 2 (respaldo): Cambios WAL en PostgreSQL
         val changeFlow = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
             table = "clipboard_sync"
             filter("user_id", FilterOperator.EQ, userId)
@@ -169,13 +257,12 @@ class SupabaseSyncManager(context: Context) {
                 else -> null
             } ?: return@onEach
 
-            if (row.sourceDevice == "android") return@onEach
-            if (row.content.isEmpty() || row.content == lastSentText || row.content == lastReceivedText) {
-                return@onEach
-            }
-
-            lastReceivedText = row.content
-            onTextReceived(row.content)
+            handleIncomingClip(
+                content = row.content,
+                sourceDevice = row.sourceDevice,
+                updatedAt = row.updatedAt,
+                onTextReceived = onTextReceived
+            )
         }.launchIn(scope)
 
         statusJob = channel.status.onEach { status ->
@@ -199,8 +286,10 @@ class SupabaseSyncManager(context: Context) {
     }
 
     suspend fun disconnectRealtime() {
+        broadcastJob?.cancel()
         changeJob?.cancel()
         statusJob?.cancel()
+        broadcastJob = null
         changeJob = null
         statusJob = null
 

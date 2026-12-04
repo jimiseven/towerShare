@@ -125,7 +125,7 @@ class ClipboardInjector(private val context: Context) {
                 overlayView.isFocusable = true
                 overlayView.isFocusableInTouchMode = true
 
-                mainHandler.postDelayed(safetyTimeout, 350)
+                mainHandler.postDelayed(safetyTimeout, 180)
                 wm.addView(overlayView, layoutParams)
                 overlayView.requestFocus()
             } catch (e: Exception) {

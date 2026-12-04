@@ -146,4 +146,27 @@
       sendToBackground(ev.detail);
     }
   });
+
+  // Respuesta ultra-rápida (<1ms) para Alt+V desde background.js sin reinyectar scripts
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || message.target !== "content" || message.action !== "READ_SELECTION_FAST") {
+      return false;
+    }
+
+    const selected = readCurrentSelection();
+    if (selected) {
+      sendResponse({ text: selected });
+      return false;
+    }
+
+    if (document.hasFocus() && navigator.clipboard && navigator.clipboard.readText) {
+      navigator.clipboard.readText()
+        .then((clip) => sendResponse({ text: clip || "" }))
+        .catch(() => sendResponse({ text: "" }));
+      return true;
+    }
+
+    // Si este frame no tiene selección ni foco, no responder para permitir que otro iframe responda
+    return false;
+  });
 })();

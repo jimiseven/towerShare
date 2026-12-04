@@ -3,6 +3,7 @@ let realtimeChannel = null;
 let currentUserId = null;
 let currentConfigKey = null;
 let lastWrittenText = "";
+let lastProcessedEpochMs = 0;
 let reconnectTimer = null;
 let isSubscribed = false;
 let initInProgress = false;
@@ -76,6 +77,33 @@ function scheduleReconnect(config, session) {
   }, 2500);
 }
 
+async function handleIncomingRecord(record) {
+  if (!record || record.source_device === "chrome") return;
+  if (!record.content) return;
+
+  const parsedMs = record.updated_at ? Date.parse(record.updated_at) : NaN;
+  if (!Number.isNaN(parsedMs)) {
+    if (parsedMs < lastProcessedEpochMs) return;
+    if (parsedMs === lastProcessedEpochMs && record.content === lastWrittenText) return;
+    lastProcessedEpochMs = parsedMs;
+  } else if (record.content === lastWrittenText) {
+    return;
+  }
+
+  lastWrittenText = record.content;
+  const ok = await writeToWindowsClipboard(record.content);
+  if (ok) {
+    notifyBackground("STATUS_CHANGED", {
+      status: "ON",
+      lastSync: {
+        direction: "RECIBIDO",
+        preview: record.content.slice(0, 60),
+        at: new Date().toISOString()
+      }
+    });
+  }
+}
+
 async function subscribeRealtime(config, session) {
   if (!supabaseClient || !currentUserId) return;
 
@@ -90,7 +118,21 @@ async function subscribeRealtime(config, session) {
   notifyBackground("STATUS_CHANGED", { status: "CONNECTING" });
 
   realtimeChannel = supabaseClient
-    .channel(`clipboard-sync-${currentUserId}`)
+    .channel(`clipboard-sync-${currentUserId}`, {
+      config: {
+        broadcast: {
+          self: false,
+          ack: false
+        }
+      }
+    })
+    .on(
+      "broadcast",
+      { event: "clip" },
+      async (msg) => {
+        await handleIncomingRecord(msg?.payload);
+      }
+    )
     .on(
       "postgres_changes",
       {
@@ -100,22 +142,7 @@ async function subscribeRealtime(config, session) {
         filter: `user_id=eq.${currentUserId}`
       },
       async (payload) => {
-        const record = payload.new;
-        if (!record || record.source_device === "chrome") return;
-        if (!record.content || record.content === lastWrittenText) return;
-
-        lastWrittenText = record.content;
-        const ok = await writeToWindowsClipboard(record.content);
-        if (ok) {
-          notifyBackground("STATUS_CHANGED", {
-            status: "ON",
-            lastSync: {
-              direction: "RECIBIDO",
-              preview: record.content.slice(0, 60),
-              at: new Date().toISOString()
-            }
-          });
-        }
+        await handleIncomingRecord(payload?.new);
       }
     )
     .subscribe((status) => {
@@ -215,6 +242,22 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case "READ_CLIPBOARD": {
         const res = await readWindowsClipboard();
         sendResponse(res);
+        break;
+      }
+
+      case "SEND_BROADCAST": {
+        let sent = false;
+        if (realtimeChannel && isSubscribed && message.payload) {
+          try {
+            realtimeChannel.send({
+              type: "broadcast",
+              event: "clip",
+              payload: message.payload
+            });
+            sent = true;
+          } catch (_) {}
+        }
+        sendResponse({ ok: sent });
         break;
       }
 
