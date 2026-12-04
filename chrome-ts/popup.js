@@ -151,7 +151,8 @@ btnSendNow.addEventListener("click", async () => {
     const res = await chrome.runtime.sendMessage({
       target: "background",
       action: "WEB_COPY",
-      text
+      text,
+      force: true
     });
     activeFeedback.textContent = res?.ok ? "✅ Enviado a Android." : "⚠️ No se pudo enviar.";
     setTimeout(refreshUI, 500);

@@ -3,9 +3,9 @@ let realtimeChannel = null;
 let currentUserId = null;
 let currentConfigKey = null;
 let lastWrittenText = "";
-let lastSentText = "";
 let reconnectTimer = null;
 let isSubscribed = false;
+let initInProgress = false;
 
 function notifyBackground(action, payload = {}) {
   chrome.runtime.sendMessage({
@@ -15,81 +15,55 @@ function notifyBackground(action, payload = {}) {
   }).catch(() => {});
 }
 
-function writeToWindowsClipboard(text) {
+async function writeToWindowsClipboard(text) {
+  // Intentar primero con Clipboard API moderna
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) {}
+
+  // Respaldo con textarea oculto + execCommand('copy')
   const helper = document.getElementById("clip-helper");
   if (!helper) return false;
   helper.value = text;
   helper.focus();
   helper.select();
-  let copied = false;
   try {
-    copied = document.execCommand("copy");
+    return document.execCommand("copy");
   } catch (e) {
     console.warn("[ts-offscreen] execCommand copy fallo:", e);
+    return false;
   }
-  return copied;
 }
 
-function readWindowsClipboard() {
+async function readWindowsClipboard() {
+  // 1. Clipboard API moderna (requiere permiso clipboardRead y offscreen reason CLIPBOARD)
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+      const text = await navigator.clipboard.readText();
+      if (typeof text === "string" && text.length > 0) {
+        return { ok: true, text };
+      }
+    }
+  } catch (_) {}
+
+  // 2. Respaldo con textarea + execCommand('paste')
   const helper = document.getElementById("clip-helper");
-  if (!helper) return "";
+  if (!helper) return { ok: false, error: "Sin helper DOM" };
   helper.value = "";
   helper.focus();
-  let pasted = false;
   try {
-    pasted = document.execCommand("paste");
-  } catch (e) {
-    console.warn("[ts-offscreen] execCommand paste fallo:", e);
-  }
-  return pasted ? helper.value : "";
-}
-
-async function sendTextToSupabase(text, allowDuplicateSend = false) {
-  if (!supabaseClient || !currentUserId) {
-    return { ok: false, error: "Cliente Supabase no inicializado." };
-  }
-  const clean = text ?? "";
-  if (!clean.trim()) {
-    return { ok: false, error: "El portapapeles está vacío." };
-  }
-  if (!allowDuplicateSend && clean === lastSentText) {
-    return { ok: true, skipped: true };
-  }
-  // Evitar eco si el texto coincide exactamente con lo último recibido desde Android
-  if (!allowDuplicateSend && clean === lastWrittenText) {
-    return { ok: true, skipped: true };
-  }
-
-  lastSentText = clean;
-  const nowIso = new Date().toISOString();
-
-  const { error } = await supabaseClient
-    .from("clipboard_sync")
-    .upsert(
-      {
-        user_id: currentUserId,
-        content: clean,
-        source_device: "chrome",
-        updated_at: nowIso
-      },
-      { onConflict: "user_id" }
-    );
-
-  if (error) {
-    console.error("[ts-offscreen] Error en upsert:", error);
-    return { ok: false, error: error.message };
-  }
-
-  notifyBackground("STATUS_CHANGED", {
-    status: isSubscribed ? "ON" : "CONNECTING",
-    lastSync: {
-      direction: "ENVIADO",
-      preview: clean.slice(0, 60),
-      at: nowIso
+    const pasted = document.execCommand("paste");
+    const val = helper.value;
+    helper.value = "";
+    if (pasted && val) {
+      return { ok: true, text: val };
     }
-  });
+  } catch (_) {}
 
-  return { ok: true };
+  return { ok: false, error: "No se pudo leer el portapapeles desde offscreen." };
 }
 
 function scheduleReconnect(config, session) {
@@ -99,7 +73,7 @@ function scheduleReconnect(config, session) {
     if (currentUserId && config && session) {
       await subscribeRealtime(config, session);
     }
-  }, 3000);
+  }, 2500);
 }
 
 async function subscribeRealtime(config, session) {
@@ -125,13 +99,13 @@ async function subscribeRealtime(config, session) {
         table: "clipboard_sync",
         filter: `user_id=eq.${currentUserId}`
       },
-      (payload) => {
+      async (payload) => {
         const record = payload.new;
         if (!record || record.source_device === "chrome") return;
         if (!record.content || record.content === lastWrittenText) return;
 
         lastWrittenText = record.content;
-        const ok = writeToWindowsClipboard(record.content);
+        const ok = await writeToWindowsClipboard(record.content);
         if (ok) {
           notifyBackground("STATUS_CHANGED", {
             status: "ON",
@@ -157,47 +131,53 @@ async function subscribeRealtime(config, session) {
 }
 
 async function initClient(config, session) {
-  if (!config?.supabaseUrl || !config?.supabaseAnonKey || !session?.access_token) {
-    notifyBackground("STATUS_CHANGED", { status: "OFF" });
-    return;
-  }
+  if (initInProgress) return;
+  initInProgress = true;
+  try {
+    if (!config?.supabaseUrl || !config?.supabaseAnonKey || !session?.access_token) {
+      notifyBackground("STATUS_CHANGED", { status: "OFF" });
+      return;
+    }
 
-  const configKey = `${config.supabaseUrl}|${config.supabaseAnonKey}`;
-  if (!supabaseClient || currentConfigKey !== configKey) {
-    currentConfigKey = configKey;
-    supabaseClient = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: true,
-        detectSessionInUrl: false
-      }
+    const configKey = `${config.supabaseUrl}|${config.supabaseAnonKey}`;
+    if (!supabaseClient || currentConfigKey !== configKey) {
+      currentConfigKey = configKey;
+      supabaseClient = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: true,
+          detectSessionInUrl: false
+        }
+      });
+
+      supabaseClient.auth.onAuthStateChange((event, updatedSession) => {
+        if ((event === "TOKEN_REFRESHED" || event === "SIGNED_IN") && updatedSession) {
+          currentUserId = updatedSession.user?.id || currentUserId;
+          notifyBackground("SAVE_SESSION", { session: updatedSession });
+        }
+      });
+    }
+
+    const { data, error } = await supabaseClient.auth.setSession({
+      access_token: session.access_token,
+      refresh_token: session.refresh_token
     });
 
-    supabaseClient.auth.onAuthStateChange((event, updatedSession) => {
-      if ((event === "TOKEN_REFRESHED" || event === "SIGNED_IN") && updatedSession) {
-        currentUserId = updatedSession.user?.id || currentUserId;
-        notifyBackground("SAVE_SESSION", { session: updatedSession });
-      }
-    });
+    if (error || !data?.session?.user) {
+      console.error("[ts-offscreen] Sesión inválida o expirada:", error);
+      notifyBackground("STATUS_CHANGED", { status: "ERROR" });
+      return;
+    }
+
+    currentUserId = data.session.user.id;
+    if (data.session.access_token !== session.access_token) {
+      notifyBackground("SAVE_SESSION", { session: data.session });
+    }
+
+    await subscribeRealtime(config, data.session);
+  } finally {
+    initInProgress = false;
   }
-
-  const { data, error } = await supabaseClient.auth.setSession({
-    access_token: session.access_token,
-    refresh_token: session.refresh_token
-  });
-
-  if (error || !data?.session?.user) {
-    console.error("[ts-offscreen] Sesión inválida o expirada:", error);
-    notifyBackground("STATUS_CHANGED", { status: "ERROR" });
-    return;
-  }
-
-  currentUserId = data.session.user.id;
-  if (data.session.access_token !== session.access_token) {
-    notifyBackground("SAVE_SESSION", { session: data.session });
-  }
-
-  await subscribeRealtime(config, data.session);
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -207,6 +187,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     switch (message.action) {
       case "INIT": {
         await initClient(message.config, message.session);
+        sendResponse({ ok: true });
+        break;
+      }
+
+      case "UPDATE_SESSION": {
+        if (supabaseClient && message.session?.access_token) {
+          await supabaseClient.auth.setSession({
+            access_token: message.session.access_token,
+            refresh_token: message.session.refresh_token
+          }).catch(() => {});
+        }
         sendResponse({ ok: true });
         break;
       }
@@ -221,15 +212,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       }
 
-      case "SEND_TEXT": {
-        const res = await sendTextToSupabase(message.text, false);
-        sendResponse(res);
-        break;
-      }
-
-      case "READ_AND_SEND_CLIPBOARD": {
-        const text = readWindowsClipboard();
-        const res = await sendTextToSupabase(text, true);
+      case "READ_CLIPBOARD": {
+        const res = await readWindowsClipboard();
         sendResponse(res);
         break;
       }
