@@ -79,10 +79,12 @@ class BluetoothServerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            CloudSessionStore(this).serviceWasRunning = false
             stopServiceInternal()
             return START_NOT_STICKY
         }
 
+        CloudSessionStore(this).serviceWasRunning = true
         startForegroundServiceNotification("Iniciando servicio Bluetooth...")
         isRunning = true
         notifyState()
@@ -194,12 +196,20 @@ class BluetoothServerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val sendClipboardPendingIntent = PendingIntent.getActivity(
+            this,
+            102,
+            TransparentSendActivity.createIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.service_title))
             .setContentText(statusText)
             .setSmallIcon(R.drawable.ic_stat_sync)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
+            .addAction(R.drawable.ic_stat_sync, "📤 Enviar Portapapeles", sendClipboardPendingIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }

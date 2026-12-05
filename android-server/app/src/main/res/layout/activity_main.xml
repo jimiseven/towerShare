@@ -315,6 +315,29 @@
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                     android:layout_marginTop="8dp" />
 
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switchAutoBoot"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Iniciar servicio al encender el teléfono"
+                    android:layout_marginTop="10dp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switchDirectClipboard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Modo directo 0 ms (ADB WRITE_CLIPBOARD)"
+                    android:layout_marginTop="4dp" />
+
+                <TextView
+                    android:id="@+id/tvDirectAdbHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Comando ADB único: adb shell appops set com.towershare.app WRITE_CLIPBOARD allow"
+                    android:textSize="11sp"
+                    android:textColor="#666666"
+                    android:visibility="gone" />
+
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -343,7 +366,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="• Modo Bluetooth: Empareja tu celular con Windows, inicia el servidor y conecta desde la app de escritorio.\n• Modo Nube (ts): Inicia sesión con tu cuenta Supabase para sincronizar por internet con la extensión 'ts' de Chrome (Ctrl+C en Chrome o Ctrl+Shift+1 en Windows).\n• Desde Android hacia PC: Selecciona cualquier texto, pulsa 'Compartir' y elige 'Enviar a PC (TowerShare)'."
+                    android:text="• Modo Bluetooth: Empareja tu celular con Windows, inicia el servidor y conecta desde la app de escritorio.\n• Modo Nube (ts): Inicia sesión con tu cuenta Supabase para sincronizar por internet con la extensión 'ts' de Chrome (Alt+V con texto seleccionado o Ctrl+C).\n• Desde Android hacia PC (1 toque): Pulsa '📤 Enviar Portapapeles' en la notificación, añade el botón rápido 'Enviar a PC (ts)' o usa 'Compartir'."
                     android:textSize="13sp"
                     android:textColor="#444444"
                     android:lineSpacingExtra="4dp"

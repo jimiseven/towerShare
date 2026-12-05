@@ -85,6 +85,7 @@ class CloudSyncService : Service() {
     private lateinit var syncManager: SupabaseSyncManager
     private lateinit var clipboardInjector: ClipboardInjector
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var activeNetwork: Network? = null
     private var connectJob: Job? = null
 
     override fun onCreate() {
@@ -97,10 +98,12 @@ class CloudSyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            CloudSessionStore(this).serviceWasRunning = false
             stopServiceInternal()
             return START_NOT_STICKY
         }
 
+        CloudSessionStore(this).serviceWasRunning = true
         startForegroundServiceNotification("Conectando a la nube (ts)...")
         isRunning = true
         isConnected = false
@@ -150,12 +153,17 @@ class CloudSyncService : Service() {
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (isRunning && !isConnected) {
+                val switchedNetwork = activeNetwork != null && activeNetwork != network
+                activeNetwork = network
+                if (isRunning && (switchedNetwork || !isConnected)) {
                     triggerReconnect()
                 }
             }
 
             override fun onLost(network: Network) {
+                if (activeNetwork == network) {
+                    activeNetwork = null
+                }
                 if (isRunning) {
                     isConnected = false
                     statusText = "Red perdida. Esperando conexión..."
@@ -214,12 +222,20 @@ class CloudSyncService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val sendClipboardPendingIntent = PendingIntent.getActivity(
+            this,
+            101,
+            TransparentSendActivity.createIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("TowerShare Nube (ts)")
             .setContentText(message)
             .setSmallIcon(R.drawable.ic_stat_sync)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
+            .addAction(R.drawable.ic_stat_sync, "📤 Enviar Portapapeles", sendClipboardPendingIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }

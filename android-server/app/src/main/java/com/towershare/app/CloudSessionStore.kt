@@ -27,6 +27,9 @@ class CloudSessionStore(context: Context) : SessionManager {
         private const val KEY_SUPABASE_ANON_KEY = "supabase_anon_key"
         private const val KEY_USERNAME = "username"
         private const val KEY_SESSION_JSON = "session_json"
+        private const val KEY_AUTO_START_BOOT = "auto_start_boot"
+        private const val KEY_SERVICE_WAS_RUNNING = "service_was_running"
+        private const val KEY_DIRECT_CLIPBOARD = "direct_clipboard"
 
         fun normalizeEmail(rawUser: String): String {
             val clean = rawUser.trim().lowercase()
@@ -74,6 +77,18 @@ class CloudSessionStore(context: Context) : SessionManager {
     var username: String
         get() = prefs.getString(KEY_USERNAME, "") ?: ""
         set(value) = prefs.edit().putString(KEY_USERNAME, value.trim()).apply()
+
+    var autoStartOnBoot: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_START_BOOT, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_START_BOOT, value).apply()
+
+    var serviceWasRunning: Boolean
+        get() = prefs.getBoolean(KEY_SERVICE_WAS_RUNNING, false)
+        set(value) = prefs.edit().putBoolean(KEY_SERVICE_WAS_RUNNING, value).apply()
+
+    var directClipboardEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DIRECT_CLIPBOARD, false)
+        set(value) = prefs.edit().putBoolean(KEY_DIRECT_CLIPBOARD, value).apply()
 
     fun hasSupabaseConfig(): Boolean = supabaseUrl.isNotEmpty() && supabaseAnonKey.isNotEmpty()
 

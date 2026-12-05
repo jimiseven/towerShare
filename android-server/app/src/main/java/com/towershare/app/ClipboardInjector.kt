@@ -25,12 +25,37 @@ import androidx.core.app.NotificationCompat
 /**
  * Utilidad compartida por el Modo Bluetooth y el Modo Nube para inyectar texto
  * al portapapeles de Android en segundo plano sin abrir ni traer la app al frente.
+ * Pre-asigna Handler, WindowManager, ClipboardManager y LayoutParams para mínima latencia.
  */
 class ClipboardInjector(private val context: Context) {
 
     companion object {
         const val CHANNEL_INCOMING_ID = "towershare_incoming_channel"
         const val INCOMING_NOTIFICATION_ID = 1002
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val sessionStore = CloudSessionStore(context)
+
+    private val overlayParams = WindowManager.LayoutParams(
+        1,
+        1,
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE,
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+        PixelFormat.TRANSLUCENT
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        x = 0
+        y = 0
+        windowAnimations = 0
     }
 
     private var screenReceiver: BroadcastReceiver? = null
@@ -42,6 +67,11 @@ class ClipboardInjector(private val context: Context) {
     }
 
     fun dispatchToClipboard(text: String) {
+        // Camino ultra-rápido 0 ms (si el usuario habilitó WRITE_CLIPBOARD por ADB)
+        if (sessionStore.directClipboardEnabled && tryDirectWrite(text)) {
+            return
+        }
+
         if (Settings.canDrawOverlays(context)) {
             if (isScreenInteractive()) {
                 injectClipboardViaOverlay(text)
@@ -53,32 +83,34 @@ class ClipboardInjector(private val context: Context) {
         }
     }
 
+    private fun tryDirectWrite(text: String): Boolean {
+        return try {
+            mainHandler.post {
+                try {
+                    val clip = ClipData.newPlainText("TowerShare", text)
+                    clipboardManager.setPrimaryClip(clip)
+                } catch (_: SecurityException) {
+                    // Fallback al overlay si el permiso ADB aún no está concedido
+                    if (Settings.canDrawOverlays(context) && isScreenInteractive()) {
+                        injectClipboardViaOverlay(text)
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
      * Inyecta el texto mediante un micro-view invisible 1x1 con TYPE_APPLICATION_OVERLAY.
      * Al no abrir ninguna actividad, Android nunca trae MainActivity al frente.
      */
     private fun injectClipboardViaOverlay(text: String) {
-        val mainHandler = Handler(Looper.getMainLooper())
         mainHandler.post {
             try {
-                val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                val layoutParams = WindowManager.LayoutParams(
-                    1,
-                    1,
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    else
-                        @Suppress("DEPRECATION")
-                        WindowManager.LayoutParams.TYPE_PHONE,
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-                    PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    x = 0
-                    y = 0
-                }
-
                 var isFinished = false
                 lateinit var overlayView: View
 
@@ -86,7 +118,7 @@ class ClipboardInjector(private val context: Context) {
                     if (!isFinished) {
                         isFinished = true
                         try {
-                            wm.removeView(overlayView)
+                            windowManager.removeView(overlayView)
                         } catch (_: Exception) {
                         }
                         launchIsolatedTransparentActivity(text)
@@ -100,9 +132,8 @@ class ClipboardInjector(private val context: Context) {
                             isFinished = true
                             mainHandler.removeCallbacks(safetyTimeout)
                             try {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val clip = ClipData.newPlainText("TowerShare", text)
-                                cm.setPrimaryClip(clip)
+                                clipboardManager.setPrimaryClip(clip)
                                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                                     Toast.makeText(
                                         context,
@@ -114,7 +145,7 @@ class ClipboardInjector(private val context: Context) {
                                 e.printStackTrace()
                             } finally {
                                 try {
-                                    wm.removeView(this)
+                                    windowManager.removeView(this)
                                 } catch (_: Exception) {
                                 }
                             }
@@ -126,7 +157,7 @@ class ClipboardInjector(private val context: Context) {
                 overlayView.isFocusableInTouchMode = true
 
                 mainHandler.postDelayed(safetyTimeout, 180)
-                wm.addView(overlayView, layoutParams)
+                windowManager.addView(overlayView, overlayParams)
                 overlayView.requestFocus()
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -151,8 +182,7 @@ class ClipboardInjector(private val context: Context) {
     }
 
     private fun isScreenInteractive(): Boolean {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        return pm?.isInteractive ?: true
+        return powerManager?.isInteractive ?: true
     }
 
     private fun registerScreenReceiver() {

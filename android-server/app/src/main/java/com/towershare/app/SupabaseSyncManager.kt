@@ -29,6 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.util.concurrent.TimeUnit
 
 @Serializable
 data class ClipboardSyncRow(
@@ -85,7 +86,13 @@ class SupabaseSyncManager(context: Context) {
         }
 
         val created = createSupabaseClient(supabaseUrl = url, supabaseKey = key) {
-            httpEngine = OkHttp.create()
+            httpEngine = OkHttp.create {
+                config {
+                    pingInterval(15, TimeUnit.SECONDS)
+                    retryOnConnectionFailure(true)
+                    connectTimeout(8, TimeUnit.SECONDS)
+                }
+            }
             install(Auth) {
                 sessionManager = store
                 alwaysAutoRefresh = true
@@ -283,6 +290,36 @@ class SupabaseSyncManager(context: Context) {
         }.launchIn(scope)
 
         channel.subscribe(blockUntilSubscribed = true)
+
+        // Sincronizar el último texto si hubo desconexión reciente o envío en los últimos 30s
+        fetchLatestMissedClip(userId, onTextReceived)
+    }
+
+    private suspend fun fetchLatestMissedClip(
+        userId: String,
+        onTextReceived: (String) -> Unit
+    ) {
+        try {
+            val supabase = getOrCreateClient()
+            val row = supabase.from("clipboard_sync").select {
+                filter { eq("user_id", userId) }
+            }.decodeSingleOrNull<ClipboardSyncRow>() ?: return
+
+            if (row.sourceDevice == "android" || row.content.isEmpty()) return
+            val epochMs = parseEpochMillis(row.updatedAt) ?: return
+            val isFreshOnColdStart = lastProcessedEpochMs == 0L && (System.currentTimeMillis() - epochMs) <= 30_000L
+            val isNewerSinceReconnect = lastProcessedEpochMs > 0L && epochMs > lastProcessedEpochMs
+
+            if (isNewerSinceReconnect || isFreshOnColdStart) {
+                handleIncomingClip(
+                    content = row.content,
+                    sourceDevice = row.sourceDevice,
+                    updatedAt = row.updatedAt,
+                    onTextReceived = onTextReceived
+                )
+            }
+        } catch (_: Exception) {
+        }
     }
 
     suspend fun disconnectRealtime() {

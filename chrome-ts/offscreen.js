@@ -7,6 +7,30 @@ let lastProcessedEpochMs = 0;
 let reconnectTimer = null;
 let isSubscribed = false;
 let initInProgress = false;
+let keepAlivePort = null;
+
+function connectKeepAlivePort() {
+  try {
+    keepAlivePort = chrome.runtime.connect({ name: "offscreen-keepalive" });
+    keepAlivePort.onDisconnect.addListener(() => {
+      keepAlivePort = null;
+      setTimeout(connectKeepAlivePort, 3000);
+    });
+  } catch (_) {}
+}
+
+connectKeepAlivePort();
+setInterval(() => {
+  if (keepAlivePort) {
+    try {
+      keepAlivePort.postMessage({ type: "HEARTBEAT" });
+    } catch (_) {
+      connectKeepAlivePort();
+    }
+  } else {
+    connectKeepAlivePort();
+  }
+}, 20000);
 
 function notifyBackground(action, payload = {}) {
   chrome.runtime.sendMessage({

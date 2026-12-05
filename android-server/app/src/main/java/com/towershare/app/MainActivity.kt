@@ -97,6 +97,11 @@ class MainActivity : AppCompatActivity() {
         if (!sessionStore.hasSupabaseConfig()) {
             binding.layoutSupabaseConfig.visibility = View.VISIBLE
         }
+
+        binding.switchAutoBoot.isChecked = sessionStore.autoStartOnBoot
+        binding.switchDirectClipboard.isChecked = sessionStore.directClipboardEnabled
+        binding.tvDirectAdbHint.visibility =
+            if (sessionStore.directClipboardEnabled) View.VISIBLE else View.GONE
     }
 
     private fun applyModeVisibility(mode: String) {
@@ -168,6 +173,15 @@ class MainActivity : AppCompatActivity() {
         binding.btnOpenBluetooth.setOnClickListener {
             val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
             startActivity(intent)
+        }
+
+        binding.switchAutoBoot.setOnCheckedChangeListener { _, isChecked ->
+            sessionStore.autoStartOnBoot = isChecked
+        }
+
+        binding.switchDirectClipboard.setOnCheckedChangeListener { _, isChecked ->
+            sessionStore.directClipboardEnabled = isChecked
+            binding.tvDirectAdbHint.visibility = if (isChecked) View.VISIBLE else View.GONE
         }
     }
 

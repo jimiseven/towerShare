@@ -7,7 +7,7 @@ let creatingOffscreen = null;
 let initPromise = null;
 let cachedState = null;
 let currentStatus = "OFF"; // "ON" | "CONNECTING" | "ERROR" | "OFF"
-let flashTimer = null;
+let syncWriteTimer = null;
 
 // Variables para evitar doble envío en <250ms pero permitir reenviar intencionalmente después
 let lastSentText = "";
@@ -15,11 +15,6 @@ let lastSentAt = 0;
 
 function updateBadge(status) {
   currentStatus = status;
-  if (flashTimer) return; // Esperar a que termine el destello "✓"
-  applyBadgeForStatus(status);
-}
-
-function applyBadgeForStatus(status) {
   if (status === "ON") {
     chrome.action.setBadgeText({ text: "ON" });
     chrome.action.setBadgeBackgroundColor({ color: "#22c55e" });
@@ -34,17 +29,13 @@ function applyBadgeForStatus(status) {
   }
 }
 
-function flashSentBadge(ok) {
-  if (flashTimer) {
-    clearTimeout(flashTimer);
-    flashTimer = null;
-  }
-  chrome.action.setBadgeText({ text: ok ? "✓" : "!" });
-  chrome.action.setBadgeBackgroundColor({ color: ok ? "#2563eb" : "#ef4444" });
-  flashTimer = setTimeout(() => {
-    flashTimer = null;
-    applyBadgeForStatus(currentStatus);
-  }, 1100);
+function scheduleLastSyncWrite(state, lastSync) {
+  state.lastSync = lastSync;
+  if (syncWriteTimer) clearTimeout(syncWriteTimer);
+  syncWriteTimer = setTimeout(() => {
+    syncWriteTimer = null;
+    chrome.storage.local.set({ lastSync }).catch(() => {});
+  }, 1200);
 }
 
 async function getStoredState(forceReload = false) {
@@ -145,17 +136,43 @@ async function sendTextDirect(text, allowRapidDuplicate = false) {
   lastSentText = clean;
   lastSentAt = now;
   const nowIso = new Date().toISOString();
+  const payload = {
+    content: clean,
+    source_device: "chrome",
+    updated_at: nowIso
+  };
 
-  // Vía rápida 1: Broadcast en RAM por WebSocket ya conectado (~30-80ms hasta Android)
-  chrome.runtime.sendMessage({
-    target: "offscreen",
-    action: "SEND_BROADCAST",
-    payload: {
-      content: clean,
-      source_device: "chrome",
-      updated_at: nowIso
-    }
-  }).catch(() => {});
+  // Vía rápida 1: Broadcast en RAM por WebSocket ya conectado (~1ms local)
+  let wsBroadcastOk = false;
+  try {
+    const wsRes = await chrome.runtime.sendMessage({
+      target: "offscreen",
+      action: "SEND_BROADCAST",
+      payload
+    });
+    wsBroadcastOk = Boolean(wsRes?.ok);
+  } catch (_) {}
+
+  const doRestBroadcast = async (accessToken) => {
+    return await fetch(`${state.supabaseUrl}/realtime/v1/api/broadcast`, {
+      method: "POST",
+      headers: {
+        "apikey": state.supabaseAnonKey,
+        "Authorization": `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        messages: [
+          {
+            topic: `clipboard-sync-${state.session.user.id}`,
+            event: "clip",
+            payload
+          }
+        ]
+      }),
+      keepalive: true
+    });
+  };
 
   // Vía 2 (en paralelo): Persistencia REST en PostgreSQL con el mismo updated_at
   const doUpsert = async (accessToken) => {
@@ -177,55 +194,59 @@ async function sendTextDirect(text, allowRapidDuplicate = false) {
     });
   };
 
-  try {
+  const runUpsertWithRetry = async () => {
     let resp = await doUpsert(state.session.access_token);
-
-    // Si expiró el token, refrescar y reintentar de inmediato
     if (resp.status === 401 || resp.status === 403) {
       const refreshed = await refreshAccessToken(state);
       if (refreshed?.access_token) {
         resp = await doUpsert(refreshed.access_token);
       }
     }
-
-    // Reintento breve si hubo un fallo transitorio de red o 5xx
     if (!resp.ok && resp.status >= 500) {
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 350));
       resp = await doUpsert(state.session.access_token);
     }
+    return resp;
+  };
 
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => "");
-      console.error("[ts] Error upsert REST:", resp.status, errText);
-      flashSentBadge(false);
-      return { ok: false, error: `HTTP ${resp.status}` };
+  const lastSync = {
+    direction: "ENVIADO",
+    preview: clean.slice(0, 60),
+    at: nowIso
+  };
+
+  // Si ya salió por el WebSocket caliente, persistir en segundo plano sin bloquear
+  if (wsBroadcastOk) {
+    scheduleLastSyncWrite(state, lastSync);
+    runUpsertWithRetry().catch((e) => console.warn("[ts] Error upsert background:", e));
+    return { ok: true };
+  }
+
+  // Si offscreen no estaba suscrito, lanzar REST Broadcast + UPSERT en paralelo
+  try {
+    const restBroadcastPromise = doRestBroadcast(state.session.access_token).catch(() => null);
+    let resp = await runUpsertWithRetry();
+    const bResp = await restBroadcastPromise;
+
+    if (resp.ok || bResp?.ok) {
+      scheduleLastSyncWrite(state, lastSync);
+      return { ok: true };
     }
 
-    const lastSync = {
-      direction: "ENVIADO",
-      preview: clean.slice(0, 60),
-      at: nowIso
-    };
-    state.lastSync = lastSync;
-    await chrome.storage.local.set({ lastSync });
-    flashSentBadge(true);
-    return { ok: true };
+    const errText = await resp.text().catch(() => "");
+    console.error("[ts] Error upsert REST:", resp.status, errText);
+    return { ok: false, error: `HTTP ${resp.status}` };
   } catch (err) {
-    // Último reintento por micro-corte de red
     try {
-      await new Promise((r) => setTimeout(r, 450));
+      await new Promise((r) => setTimeout(r, 400));
       const retryResp = await doUpsert(state.session.access_token);
       if (retryResp.ok) {
-        const lastSync = { direction: "ENVIADO", preview: clean.slice(0, 60), at: nowIso };
-        state.lastSync = lastSync;
-        await chrome.storage.local.set({ lastSync });
-        flashSentBadge(true);
+        scheduleLastSyncWrite(state, lastSync);
         return { ok: true };
       }
     } catch (_) {}
 
     console.error("[ts] Error de red al enviar:", err);
-    flashSentBadge(false);
     return { ok: false, error: err.message || "Error de red" };
   }
 }
@@ -357,7 +378,6 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 async function readClipboardAndSend() {
   const state = await getStoredState();
   if (!state.session?.access_token || !state.supabaseUrl || !state.supabaseAnonKey) {
-    flashSentBadge(false);
     return { ok: false, error: "Sin sesión activa." };
   }
 
@@ -373,13 +393,19 @@ async function readClipboardAndSend() {
     if (readRes?.ok && readRes.text) {
       return await sendTextDirect(readRes.text, true);
     }
-    flashSentBadge(false);
     return { ok: false, error: readRes?.error || "No se pudo leer el portapapeles." };
   } catch (err) {
-    flashSentBadge(false);
     return { ok: false, error: err.message || "Error leyendo portapapeles." };
   }
 }
+
+// Puerto persistente desde offscreen para mantener el Service Worker caliente en RAM
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "offscreen-keepalive") return;
+  port.onMessage.addListener(() => {
+    // El mensaje reinicia el temporizador de inactividad de 30s en MV3
+  });
+});
 
 async function sendSelectionFromActiveTab(tab) {
   let targetTab = tab;

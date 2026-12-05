@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Permisos de Servicio en Primer Plano y Notificaciones (Android 13+ y 14+) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -81,6 +82,39 @@
             android:noHistory="true"
             android:autoRemoveFromRecents="true"
             android:theme="@style/Theme.TowerShare.Transparent" />
+
+        <!-- Micro-actividad transparente para envío rápido de portapapeles en 1 toque -->
+        <activity
+            android:name=".TransparentSendActivity"
+            android:exported="false"
+            android:taskAffinity="com.towershare.app.send"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:autoRemoveFromRecents="true"
+            android:theme="@style/Theme.TowerShare.Transparent" />
+
+        <!-- Tile de Ajustes Rápidos para enviar a PC en 1 toque -->
+        <service
+            android:name=".QuickSendTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_sync"
+            android:label="Enviar a PC (ts)"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Receptor de arranque para iniciar automáticamente tras reiniciar el celular -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Receptor para botón de acción rápida en notificaciones -->
         <receiver
