@@ -2,6 +2,8 @@ let supabaseClient = null;
 let realtimeChannel = null;
 let currentUserId = null;
 let currentConfigKey = null;
+let lastConfig = null;
+let lastSession = null;
 let lastWrittenText = "";
 let lastProcessedEpochMs = 0;
 let reconnectTimer = null;
@@ -91,15 +93,27 @@ async function readWindowsClipboard() {
   return { ok: false, error: "No se pudo leer el portapapeles desde offscreen." };
 }
 
+function isSocketHealthy() {
+  const socketConnected = Boolean(supabaseClient?.realtime?.isConnected?.());
+  const channelJoined = realtimeChannel?.state === "joined";
+  return Boolean(realtimeChannel && isSubscribed && socketConnected && channelJoined);
+}
+
 function scheduleReconnect(config, session) {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    if (currentUserId && config && session) {
-      await subscribeRealtime(config, session);
+    if (currentUserId && (config || lastConfig) && (session || lastSession)) {
+      await subscribeRealtime(config || lastConfig, session || lastSession);
     }
-  }, 2500);
+  }, 2000);
 }
+
+window.addEventListener("online", () => {
+  if (currentUserId && lastConfig && lastSession && !isSocketHealthy()) {
+    subscribeRealtime(lastConfig, lastSession);
+  }
+});
 
 async function handleIncomingRecord(record) {
   if (!record || record.source_device === "chrome") return;
@@ -190,6 +204,9 @@ async function initClient(config, session) {
       return;
     }
 
+    lastConfig = config;
+    lastSession = session;
+
     const configKey = `${config.supabaseUrl}|${config.supabaseAnonKey}`;
     if (!supabaseClient || currentConfigKey !== configKey) {
       currentConfigKey = configKey;
@@ -203,6 +220,7 @@ async function initClient(config, session) {
 
       supabaseClient.auth.onAuthStateChange((event, updatedSession) => {
         if ((event === "TOKEN_REFRESHED" || event === "SIGNED_IN") && updatedSession) {
+          lastSession = updatedSession;
           currentUserId = updatedSession.user?.id || currentUserId;
           notifyBackground("SAVE_SESSION", { session: updatedSession });
         }
@@ -244,6 +262,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       case "UPDATE_SESSION": {
         if (supabaseClient && message.session?.access_token) {
+          lastSession = message.session;
           await supabaseClient.auth.setSession({
             access_token: message.session.access_token,
             refresh_token: message.session.refresh_token
@@ -256,10 +275,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case "PING": {
         if (!supabaseClient || !currentUserId) {
           await initClient(message.config, message.session);
-        } else if (!isSubscribed) {
+        } else if (!isSocketHealthy()) {
+          isSubscribed = false;
           await subscribeRealtime(message.config, message.session);
         }
-        sendResponse({ ok: true, subscribed: isSubscribed });
+        sendResponse({ ok: true, subscribed: isSocketHealthy() });
         break;
       }
 
@@ -271,7 +291,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       case "SEND_BROADCAST": {
         let sent = false;
-        if (realtimeChannel && isSubscribed && message.payload) {
+        if (isSocketHealthy() && message.payload) {
           try {
             realtimeChannel.send({
               type: "broadcast",
@@ -279,7 +299,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               payload: message.payload
             });
             sent = true;
-          } catch (_) {}
+          } catch (_) {
+            isSubscribed = false;
+          }
+        } else if (supabaseClient && currentUserId && !initInProgress) {
+          isSubscribed = false;
+          scheduleReconnect(lastConfig, lastSession);
         }
         sendResponse({ ok: sent });
         break;

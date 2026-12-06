@@ -60,6 +60,7 @@ class SupabaseSyncManager(context: Context) {
     private var broadcastJob: Job? = null
     private var changeJob: Job? = null
     private var statusJob: Job? = null
+    private var realtimeStatusJob: Job? = null
 
     @Volatile
     var lastReceivedText: String? = null
@@ -128,10 +129,31 @@ class SupabaseSyncManager(context: Context) {
     suspend fun ensureSessionLoaded(): String? {
         if (!store.hasSupabaseConfig()) return null
         val supabase = getOrCreateClient()
-        if (supabase.auth.currentUserOrNull() == null) {
+        if (supabase.auth.currentSessionOrNull() == null) {
             supabase.auth.loadFromStorage(autoRefresh = true)
         }
+        val activeSession = supabase.auth.currentSessionOrNull()
+        if (activeSession != null &&
+            activeSession.expiresAt.toEpochMilliseconds() - System.currentTimeMillis() < 120_000L
+        ) {
+            try {
+                supabase.auth.refreshCurrentSession()
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
         return supabase.auth.currentUserOrNull()?.id
+    }
+
+    fun isRealtimeHealthy(): Boolean {
+        val rtConnected = client?.realtime?.status?.value == Realtime.Status.CONNECTED
+        val chSubscribed = activeChannel?.status?.value == RealtimeChannel.Status.SUBSCRIBED
+        return rtConnected && chSubscribed
+    }
+
+    suspend fun syncLatestNow(onTextReceived: (String) -> Unit) {
+        val userId = ensureSessionLoaded() ?: return
+        fetchLatestMissedClip(userId, onTextReceived)
     }
 
     suspend fun logout() {
@@ -224,13 +246,22 @@ class SupabaseSyncManager(context: Context) {
     suspend fun connectRealtime(
         scope: CoroutineScope,
         onTextReceived: (String) -> Unit,
-        onStatusChanged: (connected: Boolean, message: String) -> Unit
+        onStatusChanged: (connected: Boolean, message: String) -> Unit,
+        onConnectionLost: () -> Unit = {}
     ) {
         val userId = ensureSessionLoaded()
             ?: throw IllegalStateException("Sin sesión guardada en Supabase.")
         val supabase = getOrCreateClient()
 
         disconnectRealtime()
+
+        // Cerrar cualquier socket zombie previo para garantizar que abra con el JWT actualizado
+        if (supabase.realtime.status.value != Realtime.Status.DISCONNECTED) {
+            try {
+                supabase.realtime.disconnect()
+            } catch (_: Exception) {
+            }
+        }
 
         val channel = supabase.realtime.channel("clipboard-sync-$userId") {
             broadcast {
@@ -239,6 +270,7 @@ class SupabaseSyncManager(context: Context) {
             }
         }
         activeChannel = channel
+        var wasSubscribed = false
 
         // Flujo rápido 1: Broadcast directo en RAM (~30-80ms)
         val broadcastFlow = channel.broadcastFlow<ClipboardBroadcastPayload>("clip")
@@ -275,6 +307,7 @@ class SupabaseSyncManager(context: Context) {
         statusJob = channel.status.onEach { status ->
             when (status) {
                 RealtimeChannel.Status.SUBSCRIBED -> {
+                    wasSubscribed = true
                     onStatusChanged(true, "Conectado en la Nube (${store.username.ifEmpty { "ts" }})")
                 }
                 RealtimeChannel.Status.SUBSCRIBING -> {
@@ -282,10 +315,20 @@ class SupabaseSyncManager(context: Context) {
                 }
                 RealtimeChannel.Status.UNSUBSCRIBED -> {
                     onStatusChanged(false, "Desconectado de la Nube")
+                    if (wasSubscribed) {
+                        onConnectionLost()
+                    }
                 }
                 else -> {
                     onStatusChanged(false, "Reconectando en la Nube...")
                 }
+            }
+        }.launchIn(scope)
+
+        realtimeStatusJob = supabase.realtime.status.onEach { rtStatus ->
+            if (wasSubscribed && rtStatus == Realtime.Status.DISCONNECTED) {
+                onStatusChanged(false, "Reconectando WebSocket...")
+                onConnectionLost()
             }
         }.launchIn(scope)
 
@@ -326,9 +369,11 @@ class SupabaseSyncManager(context: Context) {
         broadcastJob?.cancel()
         changeJob?.cancel()
         statusJob?.cancel()
+        realtimeStatusJob?.cancel()
         broadcastJob = null
         changeJob = null
         statusJob = null
+        realtimeStatusJob = null
 
         val ch = activeChannel
         activeChannel = null

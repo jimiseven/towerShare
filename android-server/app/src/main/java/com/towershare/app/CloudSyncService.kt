@@ -5,13 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -30,9 +33,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Servicio en primer plano para Modo Nube (Supabase Realtime WebSocket).
- * Mantiene la escucha continua de cambios desde la extensión Chrome 'ts',
- * se reconecta automáticamente ante cambios de red (Wi-Fi <-> Datos móviles)
- * e inyecta el texto al portapapeles usando ClipboardInjector sin abrir la app.
+ * Incluye Watchdog cada 25s, WifiLock de baja latencia, recuperación automática al desbloquear
+ * pantalla, reconexión instantánea en cambios Wi-Fi <-> Datos móviles e inyección sin abrir la app.
  */
 class CloudSyncService : Service() {
 
@@ -57,7 +59,7 @@ class CloudSyncService : Service() {
         private var sharedManager: SupabaseSyncManager? = null
 
         /**
-         * Envía texto a la nube (Supabase) de forma asíncrona desde ShareActivity.
+         * Envía texto a la nube (Supabase) de forma asíncrona desde ShareActivity / TransparentSendActivity.
          */
         fun sendTextAsync(appContext: Context, text: String) {
             val mainHandler = Handler(Looper.getMainLooper())
@@ -85,8 +87,14 @@ class CloudSyncService : Service() {
     private lateinit var syncManager: SupabaseSyncManager
     private lateinit var clipboardInjector: ClipboardInjector
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var unlockReceiver: BroadcastReceiver? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var activeNetwork: Network? = null
     private var connectJob: Job? = null
+    private var watchdogJob: Job? = null
+
+    @Volatile
+    private var lastReconnectAttemptMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -110,13 +118,24 @@ class CloudSyncService : Service() {
         statusText = "Conectando a Supabase..."
         notifyState()
 
+        acquireWifiLock()
         registerNetworkCallback()
-        triggerReconnect()
+        registerUnlockReceiver()
+        triggerReconnect(force = true)
+        startWatchdog()
 
         return START_STICKY
     }
 
-    private fun triggerReconnect() {
+    @Synchronized
+    private fun triggerReconnect(force: Boolean = false) {
+        if (!isRunning) return
+        val now = System.currentTimeMillis()
+        if (!force && connectJob?.isActive == true && (now - lastReconnectAttemptMs) < 3000L) {
+            return
+        }
+        lastReconnectAttemptMs = now
+
         connectJob?.cancel()
         connectJob = serviceScope.launch {
             while (isActive && isRunning) {
@@ -131,9 +150,14 @@ class CloudSyncService : Service() {
                             statusText = message
                             updateNotification(message)
                             notifyState()
+                        },
+                        onConnectionLost = {
+                            if (isRunning) {
+                                isConnected = false
+                                triggerReconnect(force = false)
+                            }
                         }
                     )
-                    // Si connectRealtime suscribe correctamente, esperamos mientras siga vivo
                     break
                 } catch (e: Exception) {
                     e.printStackTrace()
@@ -147,6 +171,78 @@ class CloudSyncService : Service() {
         }
     }
 
+    private fun startWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch {
+            while (isActive && isRunning) {
+                delay(25_000)
+                if (isRunning && !syncManager.isRealtimeHealthy() && connectJob?.isActive != true) {
+                    isConnected = false
+                    triggerReconnect(force = false)
+                }
+            }
+        }
+    }
+
+    private fun acquireWifiLock() {
+        if (wifiLock != null) return
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        try {
+            val lock = wm.createWifiLock(mode, "TowerShare:CloudSyncWifiLock")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            wifiLock = lock
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun releaseWifiLock() {
+        val lock = wifiLock ?: return
+        wifiLock = null
+        try {
+            if (lock.isHeld) {
+                lock.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerUnlockReceiver() {
+        if (unlockReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_USER_PRESENT || !isRunning) return
+                serviceScope.launch {
+                    if (!syncManager.isRealtimeHealthy()) {
+                        triggerReconnect(force = true)
+                    } else {
+                        syncManager.syncLatestNow { text ->
+                            clipboardInjector.dispatchToClipboard(text)
+                        }
+                    }
+                }
+            }
+        }
+        registerReceiver(receiver, IntentFilter(Intent.ACTION_USER_PRESENT))
+        unlockReceiver = receiver
+    }
+
+    private fun unregisterUnlockReceiver() {
+        val rx = unlockReceiver ?: return
+        unlockReceiver = null
+        try {
+            unregisterReceiver(rx)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
@@ -155,8 +251,8 @@ class CloudSyncService : Service() {
             override fun onAvailable(network: Network) {
                 val switchedNetwork = activeNetwork != null && activeNetwork != network
                 activeNetwork = network
-                if (isRunning && (switchedNetwork || !isConnected)) {
-                    triggerReconnect()
+                if (isRunning && (switchedNetwork || !syncManager.isRealtimeHealthy())) {
+                    triggerReconnect(force = true)
                 }
             }
 
@@ -264,8 +360,11 @@ class CloudSyncService : Service() {
         isRunning = false
         isConnected = false
         statusText = "Detenido"
+        watchdogJob?.cancel()
         connectJob?.cancel()
         unregisterNetworkCallback()
+        unregisterUnlockReceiver()
+        releaseWifiLock()
         clipboardInjector.cleanup()
 
         CoroutineScope(Dispatchers.IO).launch {

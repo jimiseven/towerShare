@@ -156,7 +156,7 @@ class ClipboardInjector(private val context: Context) {
                 overlayView.isFocusable = true
                 overlayView.isFocusableInTouchMode = true
 
-                mainHandler.postDelayed(safetyTimeout, 180)
+                mainHandler.postDelayed(safetyTimeout, 450)
                 windowManager.addView(overlayView, overlayParams)
                 overlayView.requestFocus()
             } catch (e: Exception) {
@@ -209,13 +209,28 @@ class ClipboardInjector(private val context: Context) {
     private fun showIncomingNotificationWithAction(text: String) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val copyIntent = ClipboardActionReceiver.createIntent(context, text, INCOMING_NOTIFICATION_ID)
-        val pendingIntent = PendingIntent.getBroadcast(
-            context,
-            0,
-            copyIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val copyIntent = TransparentCopyActivity.createIntent(context, text)
+        val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val options = ActivityOptions.makeBasic().apply {
+                setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            }
+            PendingIntent.getActivity(
+                context,
+                0,
+                copyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                options.toBundle()
+            )
+        } else {
+            PendingIntent.getActivity(
+                context,
+                0,
+                copyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
 
         val preview = if (text.length > 50) text.take(50) + "..." else text
 
