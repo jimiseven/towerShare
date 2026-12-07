@@ -8,8 +8,8 @@
     * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
     body {
       margin: 0;
-      padding: 12px;
-      width: 220px;
+      padding: 10px;
+      width: 160px;
       background: #f8fafc;
       color: #0f172a;
     }
@@ -68,8 +68,9 @@
     }
     .btn-primary { background: #2563eb; color: #fff; }
     .btn-primary:hover { background: #1d4ed8; }
-    .btn-danger { background: #fee2e2; color: #b91c1c; margin-top: 8px; }
-    .btn-danger:hover { background: #fecaca; }
+    .btn-danger { background: #dc2626; color: #fff; margin-top: 8px; }
+    .btn-danger:hover { background: #b91c1c; }
+    .btn-blank { height: 34px; padding: 0; }
     .error-msg {
       color: #dc2626;
       font-size: 12px;
@@ -120,10 +121,10 @@
     </div>
   </div>
 
-  <!-- Vista Activa Minimalista (Solo Enviar y Cerrar sesión) -->
+  <!-- Vista Activa Minimalista (Solo botón azul y botón rojo sin texto) -->
   <div id="active-view" class="hidden">
-    <button id="btn-send-now" class="btn-primary">Enviar</button>
-    <button id="btn-logout" class="btn-danger">Cerrar sesión</button>
+    <button id="btn-send-now" class="btn-primary btn-blank" aria-label="Enviar"></button>
+    <button id="btn-logout" class="btn-danger btn-blank" aria-label="Cerrar sesión"></button>
   </div>
 
   <script src="lib/supabase.min.js"></script>
