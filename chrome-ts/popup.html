@@ -3,25 +3,28 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ts - Modo Nube</title>
+  <title>ts</title>
   <style>
     * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
     body {
       margin: 0;
-      padding: 14px;
-      width: 320px;
+      padding: 12px;
+      width: 220px;
       background: #f8fafc;
       color: #0f172a;
+    }
+    body.login-mode {
+      width: 300px;
     }
     .header {
       display: flex;
       align-items: center;
       gap: 10px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
     .header img {
-      width: 28px;
-      height: 28px;
+      width: 24px;
+      height: 24px;
       border-radius: 6px;
     }
     .header h1 {
@@ -29,17 +32,11 @@
       margin: 0;
       font-weight: 700;
     }
-    .header span {
-      font-size: 11px;
-      color: #64748b;
-      display: block;
-    }
     .card {
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 10px;
       padding: 12px;
-      margin-bottom: 10px;
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
     }
     label {
@@ -62,44 +59,17 @@
     input:focus { border-color: #2563eb; }
     button {
       width: 100%;
-      padding: 8px 10px;
+      padding: 9px 10px;
       border: none;
       border-radius: 7px;
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
-      margin-top: 10px;
     }
     .btn-primary { background: #2563eb; color: #fff; }
     .btn-primary:hover { background: #1d4ed8; }
-    .btn-secondary { background: #e2e8f0; color: #1e293b; }
-    .btn-secondary:hover { background: #cbd5e1; }
-    .btn-danger { background: #fee2e2; color: #b91c1c; }
+    .btn-danger { background: #fee2e2; color: #b91c1c; margin-top: 8px; }
     .btn-danger:hover { background: #fecaca; }
-    .status-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 13px;
-      font-weight: 600;
-    }
-    .dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: #94a3b8;
-      display: inline-block;
-    }
-    .dot.on { background: #22c55e; }
-    .dot.connecting { background: #f59e0b; }
-    .dot.error { background: #ef4444; }
-    .muted {
-      font-size: 11px;
-      color: #64748b;
-      margin-top: 6px;
-      line-height: 1.4;
-      word-break: break-word;
-    }
     .error-msg {
       color: #dc2626;
       font-size: 12px;
@@ -117,26 +87,17 @@
       width: auto;
       cursor: pointer;
     }
+    .login-btn { margin-top: 10px; }
     .hidden { display: none; }
-    code {
-      background: #f1f5f9;
-      padding: 1px 4px;
-      border-radius: 4px;
-      font-size: 11px;
-    }
   </style>
 </head>
 <body>
-  <div class="header">
-    <img src="icons/icon48.png" alt="ts" />
-    <div>
-      <h1>ts</h1>
-      <span>Portapapeles en la Nube (Supabase)</span>
-    </div>
-  </div>
-
   <!-- Vista Login -->
   <div id="login-view" class="hidden">
+    <div class="header">
+      <img src="icons/icon48.png" alt="ts" />
+      <h1>ts</h1>
+    </div>
     <div class="card">
       <label for="username">Usuario</label>
       <input id="username" type="text" placeholder="ej. jimi (o tu correo)" autocomplete="username" />
@@ -154,34 +115,15 @@
         <input id="supa-key" type="password" placeholder="eyJhbGciOi..." />
       </div>
 
-      <button id="btn-login" class="btn-primary">Conectar</button>
+      <button id="btn-login" class="btn-primary login-btn">Conectar</button>
       <div id="login-error" class="error-msg"></div>
     </div>
   </div>
 
-  <!-- Vista Conectado -->
+  <!-- Vista Activa Minimalista (Solo Enviar y Cerrar sesión) -->
   <div id="active-view" class="hidden">
-    <div class="card">
-      <div class="status-row">
-        <span id="status-dot" class="dot"></span>
-        <span id="status-text">Comprobando estado...</span>
-      </div>
-      <div class="muted">Sesión: <strong id="active-user"></strong></div>
-      <div id="last-sync" class="muted">Sin actividad reciente aún.</div>
-
-      <button id="btn-send-now" class="btn-primary">📋 Enviar portapapeles de Windows ahora</button>
-      <button id="btn-logout" class="btn-danger">Cerrar sesión</button>
-      <div id="active-feedback" class="muted"></div>
-    </div>
-
-    <div class="card">
-      <div class="muted" style="margin-top:0;">
-        <strong>Uso rápido:</strong><br />
-        • Selecciona cualquier texto en Chrome y presiona <code>Alt+V</code> para enviarlo al instante a Android.<br />
-        • También envía automático con <code>Ctrl+C</code> o botones "Copiar" en páginas web.<br />
-        • Puedes personalizar el atajo en <code>chrome://extensions/shortcuts</code>.
-      </div>
-    </div>
+    <button id="btn-send-now" class="btn-primary">Enviar</button>
+    <button id="btn-logout" class="btn-danger">Cerrar sesión</button>
   </div>
 
   <script src="lib/supabase.min.js"></script>

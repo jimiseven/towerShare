@@ -10,13 +10,8 @@ const btnToggleSupa = document.getElementById("btn-toggle-supa");
 const btnLogin = document.getElementById("btn-login");
 const loginError = document.getElementById("login-error");
 
-const statusDot = document.getElementById("status-dot");
-const statusText = document.getElementById("status-text");
-const activeUserEl = document.getElementById("active-user");
-const lastSyncEl = document.getElementById("last-sync");
 const btnSendNow = document.getElementById("btn-send-now");
 const btnLogout = document.getElementById("btn-logout");
-const activeFeedback = document.getElementById("active-feedback");
 
 function showError(msg) {
   loginError.textContent = msg;
@@ -34,29 +29,11 @@ function normalizeEmail(rawUser) {
   return `${clean}@${TS_CONFIG.INTERNAL_EMAIL_DOMAIN}`;
 }
 
-function paintStatus(status) {
-  statusDot.className = "dot";
-  if (status === "ON") {
-    statusDot.classList.add("on");
-    statusText.textContent = "Conectado en tiempo real";
-  } else if (status === "CONNECTING") {
-    statusDot.classList.add("connecting");
-    statusText.textContent = "Conectando con Supabase...";
-  } else if (status === "ERROR") {
-    statusDot.classList.add("error");
-    statusText.textContent = "Reconectando / Error de sesión";
-  } else {
-    statusText.textContent = "Desconectado";
-  }
-}
-
 async function refreshUI() {
   const stored = await chrome.storage.local.get([
     "supabaseUrl",
     "supabaseAnonKey",
-    "session",
-    "username",
-    "lastSync"
+    "session"
   ]);
 
   const url = stored.supabaseUrl || TS_CONFIG.DEFAULT_SUPABASE_URL || "";
@@ -70,19 +47,11 @@ async function refreshUI() {
   }
 
   if (stored.session?.access_token) {
+    document.body.classList.remove("login-mode");
     loginView.classList.add("hidden");
     activeView.classList.remove("hidden");
-    activeUserEl.textContent = stored.username || stored.session.user?.email || "Usuario";
-
-    if (stored.lastSync?.preview) {
-      const time = new Date(stored.lastSync.at).toLocaleTimeString();
-      lastSyncEl.textContent = `${stored.lastSync.direction} (${time}): "${stored.lastSync.preview}"`;
-    }
-
-    chrome.runtime.sendMessage({ target: "background", action: "GET_STATUS" }, (res) => {
-      paintStatus(res?.status || "CONNECTING");
-    });
   } else {
+    document.body.classList.add("login-mode");
     activeView.classList.add("hidden");
     loginView.classList.remove("hidden");
   }
@@ -141,29 +110,23 @@ btnLogin.addEventListener("click", async () => {
 });
 
 btnSendNow.addEventListener("click", async () => {
-  activeFeedback.textContent = "Leyendo portapapeles...";
   try {
     const text = await navigator.clipboard.readText();
-    if (!text || !text.trim()) {
-      activeFeedback.textContent = "El portapapeles está vacío.";
+    if (text && text.trim()) {
+      await chrome.runtime.sendMessage({
+        target: "background",
+        action: "WEB_COPY",
+        text,
+        force: true
+      });
       return;
     }
-    const res = await chrome.runtime.sendMessage({
-      target: "background",
-      action: "WEB_COPY",
-      text,
-      force: true
-    });
-    activeFeedback.textContent = res?.ok ? "✅ Enviado a Android." : "⚠️ No se pudo enviar.";
-    setTimeout(refreshUI, 500);
-  } catch (_) {
-    const res = await chrome.runtime.sendMessage({
-      target: "background",
-      action: "FORCE_SEND_CLIPBOARD"
-    });
-    activeFeedback.textContent = res?.ok ? "✅ Enviado a Android." : (res?.error || "⚠️ No se pudo leer el portapapeles.");
-    setTimeout(refreshUI, 500);
-  }
+  } catch (_) {}
+
+  await chrome.runtime.sendMessage({
+    target: "background",
+    action: "FORCE_SEND_CLIPBOARD"
+  });
 });
 
 btnLogout.addEventListener("click", async () => {
