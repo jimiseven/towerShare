@@ -35,7 +35,7 @@
 1. Crea un proyecto gratuito en [Supabase](https://supabase.com/).
 2. Abre **SQL Editor** y ejecuta el archivo [`supabase/schema.sql`](supabase/schema.sql) (crea `clipboard_sync`, `keep_alive`, políticas RLS y activa Realtime).
 3. Ve a **Authentication -> Providers -> Email**: desactiva **"Confirm email"** y **"Allow new users to sign up"**.
-4. Ve a **Authentication -> Users -> Add user** y crea tu usuario usando el dominio interno `@ts.local` (ej. `jimi@ts.local` y tu contraseña; en el login solo tendrás que escribir `jimi`).
+4. Ve a **Authentication -> Users -> Add user** y crea tu usuario usando el dominio interno `@ts.local` (ej. `usuario@ts.local` y tu contraseña; en el login solo tendrás que escribir `usuario`).
 5. Copia tu **Project URL** (`https://xxxx.supabase.co`) y tu **Anon Key** (`Settings -> API`).
 
 ### 2. Instalar la Extensión **`ts`** en Chrome
