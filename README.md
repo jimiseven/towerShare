@@ -25,7 +25,7 @@
 * **Instalador Autónomo (Self-Contained):**  
   Incluye `TowerShare_Setup.exe`, un instalador autónomo que instala la aplicación de forma permanente en tu usuario, crea los accesos directos, permite iniciar con Windows y luego puedes borrar el instalador sin problemas.
 * **Modo Nube por Internet (`ts` Chrome Extension + Supabase):**  
-  Además del modo Bluetooth offline en Windows, incluye la extensión de Chrome **`ts`** (Manifest V3) y soporte integrado en Android para sincronizar por internet en tiempo real (~100–300 ms) sin instalar ejecutables en Windows.
+  Además del modo Bluetooth offline en Windows, incluye la extensión de Chrome **`ts`** (Manifest V3) y soporte integrado en Android para sincronizar por internet en tiempo real (**Canal Dual `Broadcast RAM` + `UPSERT`**, ~35–90 ms) sin instalar ejecutables en Windows.
 
 ---
 
@@ -41,14 +41,19 @@
 ### 2. Instalar la Extensión **`ts`** en Chrome
 1. Abre `chrome://extensions/` y activa el **Modo de desarrollador**.
 2. Pulsa **"Cargar descomprimida"** y selecciona la carpeta `chrome-ts/`.
-3. Ve a `chrome://extensions/shortcuts` y asegúrate de que el comando de **`ts`** (`Ctrl+Shift+1`) esté configurado como **Global** para poder enviar texto desde Word, Bloc de notas o cualquier programa de Windows.
-4. Abre el ícono de **`ts`**, pega tu **Supabase URL**, tu **Anon Key**, tu **Usuario** y **Contraseña**, y pulsa **Conectar**.
+3. Abre el ícono de **`ts`**, pulsa **API**, pega tu **Supabase URL** y **Anon Key**, ingresa tu usuario y contraseña y pulsa **Conectar**.
+4. Una vez conectada, la extensión muestra una vista oscura ultra-discreta con **dos botones compactos sin texto** (botón azul para enviar portapapeles y botón rojo para cerrar sesión) y opera sin verificación visual ni notificaciones en pantalla.
+5. **Formas de enviar desde Chrome:**
+   * Selecciona cualquier texto y presiona **`Alt + V`** (incluso sin hacer `Ctrl + C`).
+   * Copia normalmente con **`Ctrl + C`** (soporta texto web, `<input>`, `<textarea>`, `<iframe>` y botones web de *"Copiar"* vía `page-hook.js`).
+   * Opcional: en `chrome://extensions/shortcuts` puedes usar `Ctrl + Shift + 1` en modo **Global**.
 
 ### 3. Activar Modo Nube en Android
 1. Instala el archivo `TowerShare.apk` actualizado.
 2. En la parte superior selecciona **"Nube (ts / Chrome)"**.
 3. Configura tu **Supabase URL / Anon Key** e inicia sesión con el mismo usuario y contraseña.
-4. *(Opcional)* Pulsa **"Evitar ahorro de batería (Doze)"** para mantener la conexión WebSocket estable con la pantalla apagada.
+4. *(Opcional)* Activa **"Evitar ahorro de batería (Doze)"**, **"Iniciar servicio al encender el teléfono"** o el **Modo directo 0 ms** (con `adb shell appops set com.towershare.app WRITE_CLIPBOARD allow`).
+5. **Enviar desde Android a Windows en 1 toque:** Pulsa **`📤 Enviar Portapapeles`** en la notificación persistente, añade el Tile de Ajustes Rápidos **"Enviar a PC (ts)"** o usa el menú **Compartir**.
 
 ### 4. Keep-Alive Anti-Pausa (GitHub Actions)
 Para evitar que Supabase pause el proyecto tras 7 días de inactividad, el workflow [`.github/workflows/supabase-keep-alive.yml`](.github/workflows/supabase-keep-alive.yml) consulta `keep_alive` cada 3 días. Solo añade los Secrets `SUPABASE_URL` y `SUPABASE_ANON_KEY` en tu repositorio de GitHub (`Settings -> Secrets and variables -> Actions`).
@@ -60,34 +65,50 @@ Para evitar que Supabase pause el proyecto tras 7 días de inactividad, el workf
 ```text
 towerShare/
 ├── .gitignore
+├── .gitattributes
 ├── README.md
-├── gu_a_de_desarrollo.txt               # Guía base de requerimientos
-├── windows-client/                     # Cliente Windows en C# (.NET 8 + WinRT)
-│   ├── TowerShareWindows.sln           # Solución de Visual Studio
+├── TowerShare.apk                          # APK Release compilado (Bluetooth + Modo Nube)
+├── TowerShareWindows.exe                   # Portable Windows (Bluetooth Offline)
+├── TowerShare_Setup.exe                    # Instalador Windows Inno Setup (LZMA2)
+├── supabase/
+│   └── schema.sql                          # Tablas clipboard_sync, keep_alive, RLS y Realtime
+├── .github/workflows/
+│   └── supabase-keep-alive.yml             # Cron anti-pausa cada 3 días en Supabase
+├── chrome-ts/                              # Extensión Chrome MV3 ('ts')
+│   ├── manifest.json
+│   ├── config.js                           # Configuración base y dominio @ts.local
+│   ├── page-hook.js                        # Hook MAIN world para botones web "Copiar"
+│   ├── content.js                          # Captura Alt+V, Ctrl+C, inputs, iframes y Shadow DOM
+│   ├── background.js                       # Service Worker: REST Broadcast/UPSERT y puente Alt+V
+│   ├── offscreen.html / offscreen.js       # WebSocket Realtime, Keep-Alive port y chequeo zombie
+│   ├── popup.html / popup.js               # UI oscura discreta (Login + botones azul/rojo)
+│   └── lib/supabase.min.js                 # SDK Supabase JS local (sin CDNs)
+├── windows-client/                         # Cliente Windows en C# (.NET 8 + WinRT)
+│   ├── TowerShareWindows.sln
 │   └── TowerShareWindows/
-│       ├── TowerShareWindows.csproj    # Target: net8.0-windows10.0.19041.0
-│       ├── Program.cs                  # Punto de entrada
-│       ├── MainForm.cs                 # Interfaz, eventos y lógica de bandeja
-│       ├── MainForm.Designer.cs        # Diseño visual WinForms
-│       ├── BluetoothClient.cs          # Conexión RFCOMM WinRT nativa
-│       ├── ClipboardMonitor.cs         # Hook nativo de portapapeles (Win32)
-│       ├── Protocol.cs                 # Framing binario (longitud + UTF-8)
-│       └── app.manifest                # Manifiesto DPI y compatibilidad Win10/11
-└── android-server/                     # Servidor Android en Kotlin (API 26 a 34+)
-    ├── build.gradle                    # Configuración raíz de Gradle
-    ├── settings.gradle
-    ├── gradle.properties
-    └── app/
-        ├── build.gradle                # Dependencias AndroidX y Corrutinas
-        ├── src/main/
-        │   ├── AndroidManifest.xml     # Permisos Bluetooth y Foreground Service
-        │   ├── res/                    # Layouts, estilos e iconos
-        │   └── java/com/towershare/app/
-        │       ├── MainActivity.kt               # Control de servidor y permisos
-        │       ├── BluetoothServerService.kt     # Foreground Service RFCOMM
-        │       ├── TransparentCopyActivity.kt    # Inyector transparente de portapapeles (Opción B)
-        │       ├── ShareActivity.kt              # Receptor de ACTION_SEND ("Compartir")
-        │       └── Protocol.kt                   # Desempaquetador de tramas
+│       ├── TowerShareWindows.csproj
+│       ├── Program.cs
+│       ├── MainForm.cs / MainForm.Designer.cs
+│       ├── GlobalHotkeyListener.cs         # Atajo global NativeWindow (Ctrl+Alt+T)
+│       ├── BluetoothClient.cs
+│       ├── ClipboardMonitor.cs
+│       └── Protocol.cs
+└── android-server/                         # Servidor Android en Kotlin (API 26 a 34+)
+    └── app/src/main/java/com/towershare/app/
+        ├── MainActivity.kt                 # Selector Bluetooth / Nube y configuración
+        ├── BluetoothServerService.kt       # Foreground Service Bluetooth RFCOMM
+        ├── CloudSyncService.kt             # Foreground Service Nube (Watchdog, WifiLock, handoff)
+        ├── SupabaseSyncManager.kt          # Auth JWT + Broadcast RAM + Postgres backup
+        ├── CloudSessionStore.kt            # EncryptedSharedPreferences + ajustes
+        ├── ClipboardInjector.kt            # Overlay 1x1 (450ms) + modo 0ms ADB
+        ├── ClipboardSender.kt              # Despacho unificado Bluetooth / Nube
+        ├── ShareActivity.kt                # Receptor ACTION_SEND ("Compartir")
+        ├── TransparentCopyActivity.kt      # Respaldo aislado para copiar al portapapeles
+        ├── TransparentSendActivity.kt      # Lectura/envío en 1 toque
+        ├── QuickSendTileService.kt         # Tile de Ajustes Rápidos ("Enviar a PC (ts)")
+        ├── ClipboardActionReceiver.kt      # Botón rápido en notificación
+        ├── BootReceiver.kt                 # Auto-inicio opcional tras reinicio
+        └── Protocol.kt
 ```
 
 ---
