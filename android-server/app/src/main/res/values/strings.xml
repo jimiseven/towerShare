@@ -25,7 +25,7 @@
     <string name="toast_sent_to_windows">Enviado a Windows por Bluetooth</string>
     <string name="toast_sent_to_chrome_bt">Enviado a Notas (Chrome) por Bluetooth</string>
     <string name="toast_not_connected">TowerShare no está conectado por Bluetooth</string>
-    <string name="toast_sent_to_cloud">Enviado a la Nube (ts)</string>
-    <string name="toast_cloud_error">Error al enviar a Supabase</string>
+    <string name="toast_sent_to_cloud">Enviado a la Nube (Firebase)</string>
+    <string name="toast_cloud_error">Error al enviar a Firebase</string>
     <string name="toast_cloud_no_session">Inicia sesión en Modo Nube dentro de TowerShare</string>
 </resources>

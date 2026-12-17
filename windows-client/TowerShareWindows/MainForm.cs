@@ -14,7 +14,7 @@ namespace TowerShareWindows
         private const string AppRegistryName = "TowerShare";
 
         private readonly BluetoothClient _btClient = new();
-        private readonly SupabaseCloudClient _cloudClient = new();
+        private readonly FirebaseCloudClient _cloudClient = new();
         private readonly System.Windows.Forms.Timer _reconnectTimer = new();
         private readonly bool _startMinimized;
 
@@ -126,11 +126,11 @@ namespace TowerShareWindows
                 chkStartMinimized.Checked = _settings.StartMinimized;
                 chkStealthMode.Checked = _settings.StealthMode;
 
-                txtSupabaseUrl.Text = _settings.SupabaseUrl;
-                txtSupabaseKey.Text = _settings.SupabaseAnonKey;
+                txtSupabaseUrl.Text = _settings.FirebaseDbUrl;
+                txtSupabaseKey.Text = _settings.FirebaseApiKey;
                 txtCloudUser.Text = _settings.CloudUsername;
 
-                if (string.IsNullOrEmpty(_settings.SupabaseUrl) || string.IsNullOrEmpty(_settings.SupabaseAnonKey))
+                if (string.IsNullOrEmpty(_settings.FirebaseDbUrl) || string.IsNullOrEmpty(_settings.FirebaseApiKey))
                 {
                     pnlCloudCfg.Visible = true;
                 }
@@ -139,15 +139,15 @@ namespace TowerShareWindows
                 chkStartWithWindows.Checked = runKey?.GetValue(AppRegistryName) != null;
 
                 _cloudClient.Configure(
-                    _settings.SupabaseUrl,
-                    _settings.SupabaseAnonKey,
+                    _settings.FirebaseDbUrl,
+                    _settings.FirebaseApiKey,
                     string.IsNullOrEmpty(_settings.AccessToken)
                         ? null
                         : new CloudAuthSession
                         {
-                            AccessToken = _settings.AccessToken,
+                            IdToken = _settings.AccessToken,
                             RefreshToken = _settings.RefreshToken,
-                            UserId = _settings.UserId,
+                            LocalId = _settings.UserId,
                             ExpiresAtUnix = _settings.TokenExpiresAtUnix
                         }
                 );
@@ -188,7 +188,7 @@ namespace TowerShareWindows
             UpdateFormHeight();
 
             var activeState = isCloud ? _cloudClient.State : _btClient.State;
-            string? detail = isCloud ? "Supabase" : _btClient.ConnectedDeviceName;
+            string? detail = isCloud ? "Firebase" : _btClient.ConnectedDeviceName;
             RenderConnectionState(activeState, detail);
         }
 
@@ -350,7 +350,7 @@ namespace TowerShareWindows
             }
         }
 
-        // -------------------- Cloud (Supabase) Mode --------------------
+        // -------------------- Cloud (Firebase) Mode --------------------
 
         private void BtnToggleCloudCfg_Click(object? sender, EventArgs e)
         {
@@ -359,8 +359,8 @@ namespace TowerShareWindows
 
         private async Task TryAutoConnectCloudAsync()
         {
-            if (string.IsNullOrEmpty(_settings.SupabaseUrl) ||
-                string.IsNullOrEmpty(_settings.SupabaseAnonKey) ||
+            if (string.IsNullOrEmpty(_settings.FirebaseDbUrl) ||
+                string.IsNullOrEmpty(_settings.FirebaseApiKey) ||
                 string.IsNullOrEmpty(_settings.AccessToken))
             {
                 RenderConnectionState(ConnectionState.Disconnected, null);
@@ -385,7 +385,7 @@ namespace TowerShareWindows
                 return;
             }
 
-            string url = txtSupabaseUrl.Text.Trim().TrimEnd('/');
+            string url = FirebaseCloudClient.NormalizeDbUrl(txtSupabaseUrl.Text);
             string key = txtSupabaseKey.Text.Trim();
             string user = txtCloudUser.Text.Trim();
             string pass = txtCloudPass.Text;
@@ -393,7 +393,7 @@ namespace TowerShareWindows
             if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(key))
             {
                 pnlCloudCfg.Visible = true;
-                MessageBox.Show("Completa Supabase URL y Anon Key en ⚙ Config.", "TowerShare Nube", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Completa Firebase DB URL y Web API Key en ⚙ Config.", "TowerShare Nube", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -401,7 +401,7 @@ namespace TowerShareWindows
             try
             {
                 bool hasSession = !string.IsNullOrEmpty(_settings.AccessToken) &&
-                                  _settings.SupabaseUrl == url &&
+                                  _settings.FirebaseDbUrl == url &&
                                   (string.IsNullOrEmpty(pass) && _settings.CloudUsername == user);
 
                 if (!hasSession)
@@ -412,8 +412,8 @@ namespace TowerShareWindows
                         return;
                     }
 
-                    _settings.SupabaseUrl = url;
-                    _settings.SupabaseAnonKey = key;
+                    _settings.FirebaseDbUrl = url;
+                    _settings.FirebaseApiKey = key;
                     _settings.CloudUsername = user;
                     await _cloudClient.LoginAsync(url, key, user, pass);
                     txtCloudPass.Clear();
@@ -429,7 +429,7 @@ namespace TowerShareWindows
             catch (Exception ex)
             {
                 AppendLog($"Error Nube: {ex.Message}");
-                MessageBox.Show(ex.Message, "Error Supabase", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(ex.Message, "Error Firebase", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             finally
             {
@@ -457,9 +457,9 @@ namespace TowerShareWindows
                 Invoke(new Action(() => OnCloudSessionUpdated(session)));
                 return;
             }
-            _settings.AccessToken = session.AccessToken;
+            _settings.AccessToken = session.IdToken;
             _settings.RefreshToken = session.RefreshToken;
-            _settings.UserId = session.UserId;
+            _settings.UserId = session.LocalId;
             _settings.TokenExpiresAtUnix = session.ExpiresAtUnix;
             SaveAllSettings();
         }

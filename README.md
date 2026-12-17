@@ -24,28 +24,28 @@
   TowerShare recuerda permanentemente el último celular conectado y se reconecta automáticamente en segundo plano. Si necesitas volver a abrir la ventana de configuración, basta con presionar el atajo o hacer clic nuevamente en el ejecutable/acceso directo; el proceso invisible detectará la llamada y abrirá la pantalla de inmediato.
 * **Instalador Autónomo (Self-Contained):**  
   Incluye `TowerShare_Setup.exe`, un instalador autónomo que instala la aplicación de forma permanente en tu usuario, crea los accesos directos, permite iniciar con Windows y luego puedes borrar el instalador sin problemas.
-* **Modo Nube por Internet (`ts` Chrome Extension + Supabase):**  
-  Además del modo Bluetooth offline en Windows, incluye la extensión de Chrome **`ts`** (Manifest V3) y soporte integrado en Android para sincronizar por internet en tiempo real (**Canal Dual `Broadcast RAM` + `UPSERT`**, ~35–90 ms) sin instalar ejecutables en Windows.
+* **Modo Nube por Internet (`ts` Chrome Extension + Firebase Realtime Database):**  
+  Además del modo Bluetooth offline en Windows, incluye la extensión de Chrome **`ts`** (Manifest V3) y soporte integrado en Android para sincronizar por internet en tiempo real (**REST `PUT` + `EventSource` / `OkHttp` SSE**, ~25–75 ms) compatible con redes donde los dominios de Google / Firebase están permitidos, sin dependencias externas ni pausas automáticas del servidor.
 * **Modo Portable Dual en `TowerShareWindows.exe` (Sin instalador):**  
-  Un único ejecutable autónomo con **dos motores integrados** (**Bluetooth WinRT Offline** con botón `Auto` para detectar el celular en cualquier PC nueva + **Nube Supabase** por WebSocket/REST), configuración portátil en `TowerShare.config.json` junto al `.exe`, interfaz oscura compacta, `Ctrl + Alt + T` (Modo Fantasma) y `Ctrl + Alt + C` (enviar portapapeles ahora).
+  Un único ejecutable autónomo con **dos motores integrados** (**Bluetooth WinRT Offline** con botón `Auto` para detectar el celular en cualquier PC nueva + **Nube Firebase** por SSE/REST puro en .NET 8), configuración portátil en `TowerShare.config.json` junto al `.exe`, interfaz oscura compacta, `Ctrl + Alt + T` (Modo Fantasma) y `Ctrl + Alt + C` (enviar portapapeles ahora).
 * **Extensión Bluetooth BLE `"Notas"` (`chrome-notas-bt/`):**  
   Extensión separada en Chrome (Web Bluetooth BLE GATT sin puertos `COM`) con interfaz discreta tipo bloc de notas rápido, `Alt + V`, `Ctrl + Shift + 1`, reconexión con backoff acotado (`6` intentos) y emparejamiento directo con el modo **`BT Notas`** (`BleClipboardServer.kt`) de Android.
 
 ---
 
-## ☁️ Modo Nube (`ts` Extensión de Chrome + Supabase)
+## ☁️ Modo Nube (`ts` Extensión de Chrome + Firebase)
 
-### 1. Configurar Supabase (una sola vez)
-1. Crea un proyecto gratuito en [Supabase](https://supabase.com/).
-2. Abre **SQL Editor** y ejecuta el archivo [`supabase/schema.sql`](supabase/schema.sql) (crea `clipboard_sync`, `keep_alive`, políticas RLS y activa Realtime).
-3. Ve a **Authentication -> Providers -> Email**: desactiva **"Confirm email"** y **"Allow new users to sign up"**.
-4. Ve a **Authentication -> Users -> Add user** y crea tu usuario usando el dominio interno `@ts.local` (ej. `usuario@ts.local` y tu contraseña; en el login solo tendrás que escribir `usuario`).
-5. Copia tu **Project URL** (`https://xxxx.supabase.co`) y tu **Anon Key** (`Settings -> API`).
+### 1. Configurar Firebase (una sola vez)
+1. Crea un proyecto gratuito en [Firebase Console](https://console.firebase.google.com/) (Plan Spark).
+2. Ve a **Build -> Authentication -> Sign-in method**: habilita **Email/Password** (sin registro público).
+3. Ve a **Authentication -> Users -> Add user** y crea tu usuario usando el dominio interno `@ts.local` (ej. `usuario@ts.local` y tu contraseña; en el login solo tendrás que escribir `usuario`).
+4. Ve a **Build -> Realtime Database -> Create Database**, abre la pestaña **Rules** y pega el contenido de [`firebase/database.rules.json`](firebase/database.rules.json) (aisla los datos en `/clips/$uid` bajo `auth.uid === $uid`).
+5. Copia tu **Database URL** (`https://xxxx-default-rtdb.firebaseio.com` o `.firebasedatabase.app`) y tu **Web API Key** (**Project Settings -> General**).
 
 ### 2. Instalar la Extensión **`ts`** en Chrome
 1. Abre `chrome://extensions/` y activa el **Modo de desarrollador**.
 2. Pulsa **"Cargar descomprimida"** y selecciona la carpeta `chrome-ts/`.
-3. Abre el ícono de **`ts`**, pulsa **API**, pega tu **Supabase URL** y **Anon Key**, ingresa tu usuario y contraseña y pulsa **Conectar**.
+3. Abre el ícono de **`ts`**, pulsa **API**, pega tu **Firebase DB URL** y **Firebase API Key**, ingresa tu usuario y contraseña y pulsa **Conectar**.
 4. Una vez conectada, la extensión muestra una vista oscura ultra-discreta con **dos botones compactos sin texto** (botón azul para enviar portapapeles y botón rojo para cerrar sesión) y opera sin verificación visual ni notificaciones en pantalla.
 5. **Formas de enviar desde Chrome:**
    * Selecciona cualquier texto y presiona **`Alt + V`** (incluso sin hacer `Ctrl + C`).
@@ -57,13 +57,10 @@
 2. En la parte superior elige el modo separado que necesites:
    * **`BT Windows`:** Bluetooth clásico RFCOMM para usar con `TowerShareWindows.exe` offline.
    * **`BT Notas`:** Servidor BLE GATT (`BleClipboardServer.kt`) para conectar directo con la extensión Chrome `chrome-notas-bt/`.
-   * **`Nube ts`:** Supabase Realtime WebSockets para usar con `chrome-ts/` o el Modo Nube de `TowerShareWindows.exe`.
-3. *(En Modo Nube)* Configura tu **Supabase URL / Anon Key** e inicia sesión con el mismo usuario y contraseña.
+   * **`Nube ts`:** Firebase Realtime Database (SSE + REST) para usar con `chrome-ts/` o el Modo Nube de `TowerShareWindows.exe`.
+3. *(En Modo Nube)* Configura tu **Firebase DB URL / API Key** e inicia sesión con el mismo usuario y contraseña.
 4. *(Opcional)* Activa **"Evitar ahorro de batería (Doze)"**, **"Iniciar servicio al encender el teléfono"** o el **Modo directo 0 ms** (con `adb shell appops set com.towershare.app WRITE_CLIPBOARD allow`).
 5. **Enviar desde Android a Windows en 1 toque:** Pulsa **`📤 Enviar Portapapeles`** en la notificación persistente, añade el Tile de Ajustes Rápidos **"Enviar a PC (ts)"** o usa el menú **Compartir**.
-
-### 4. Keep-Alive Anti-Pausa (GitHub Actions)
-Para evitar que Supabase pause el proyecto tras 7 días de inactividad, el workflow [`.github/workflows/supabase-keep-alive.yml`](.github/workflows/supabase-keep-alive.yml) consulta `keep_alive` cada 3 días. Solo añade los Secrets `SUPABASE_URL` y `SUPABASE_ANON_KEY` en tu repositorio de GitHub (`Settings -> Secrets and variables -> Actions`).
 
 ---
 
@@ -75,21 +72,18 @@ towerShare/
 ├── .gitattributes
 ├── README.md
 ├── TowerShare.apk                          # APK Release compilado (BT Windows + BT Notas BLE + Modo Nube)
-├── TowerShareWindows.exe                   # Portable Windows single-file (Bluetooth WinRT + Nube Supabase)
+├── TowerShareWindows.exe                   # Portable Windows single-file (Bluetooth WinRT + Nube Firebase)
 ├── TowerShare_Setup.exe                    # Instalador Windows Inno Setup (LZMA2)
-├── supabase/
-│   └── schema.sql                          # Tablas clipboard_sync, keep_alive, RLS y Realtime
-├── .github/workflows/
-│   └── supabase-keep-alive.yml             # Cron anti-pausa cada 3 días en Supabase
-├── chrome-ts/                              # Extensión Chrome MV3 ('ts' - Modo Nube)
+├── firebase/
+│   └── database.rules.json                 # Reglas estrictas RTDB por usuario (/clips/$uid)
+├── chrome-ts/                              # Extensión Chrome MV3 ('ts' - Modo Nube Firebase)
 │   ├── manifest.json
-│   ├── config.js                           # Configuración base y dominio @ts.local
+│   ├── config.js                           # Configuración base Firebase y dominio @ts.local
 │   ├── page-hook.js                        # Hook MAIN world para botones web "Copiar"
 │   ├── content.js                          # Captura Alt+V, Ctrl+C, inputs, iframes y Shadow DOM
-│   ├── background.js                       # Service Worker: REST Broadcast/UPSERT y puente Alt+V
-│   ├── offscreen.html / offscreen.js       # WebSocket Realtime, Keep-Alive port y chequeo zombie
-│   ├── popup.html / popup.js               # UI oscura discreta (Login + botones azul/rojo)
-│   └── lib/supabase.min.js                 # SDK Supabase JS local (sin CDNs)
+│   ├── background.js                       # Service Worker: REST PUT + Refresh Token y puente Alt+V
+│   ├── offscreen.html / offscreen.js       # EventSource SSE en tiempo real, Keep-Alive port y chequeo zombie
+│   └── popup.html / popup.js               # UI oscura discreta (Auth REST + botones azul/rojo)
 ├── chrome-notas-bt/                        # Extensión Chrome MV3 ('Notas' - Web Bluetooth BLE GATT)
 │   ├── manifest.json                       # Permisos MV3 bajo demanda (0% scripts permanentes en webs) y Alt+V / Ctrl+Shift+1
 │   ├── background.js                       # Pestaña pineada, captura bajo demanda Alt+V, alarma y cierre idle de offscreen
@@ -104,7 +98,7 @@ towerShare/
 │       ├── PortableSettings.cs             # Persistencia JSON portable (TowerShare.config.json)
 │       ├── GlobalHotkeyListener.cs         # Atajos globales (Ctrl+Alt+T y Ctrl+Alt+C)
 │       ├── BluetoothClient.cs              # Cliente WinRT RFCOMM + Auto-detección de celular
-│       ├── SupabaseCloudClient.cs          # Cliente Supabase WebSocket/REST puro .NET 8
+│       ├── FirebaseCloudClient.cs          # Cliente Firebase SSE/REST puro .NET 8
 │       ├── ClipboardMonitor.cs             # Monitor asíncrono no bloqueante con anti-eco 1.5s
 │       └── Protocol.cs
 └── android-server/                         # Servidor Android en Kotlin (API 26 a 34+)
@@ -113,8 +107,8 @@ towerShare/
         ├── BluetoothServerService.kt       # Foreground Service Bluetooth (RFCOMM clásico + BLE GATT)
         ├── BleClipboardServer.kt           # Peripheral BLE GATT + Advertiser adaptativo para Notas
         ├── CloudSyncService.kt             # Foreground Service Nube (Watchdog, WifiLock, handoff)
-        ├── SupabaseSyncManager.kt          # Auth JWT + Broadcast RAM + Postgres backup
-        ├── CloudSessionStore.kt            # EncryptedSharedPreferences + ajustes
+        ├── FirebaseSyncManager.kt          # Auth REST + OkHttp SSE + RTDB PUT
+        ├── CloudSessionStore.kt            # EncryptedSharedPreferences + ajustes Firebase
         ├── ClipboardInjector.kt            # Overlay 1x1 (450ms) + modo 0ms ADB
         ├── ClipboardSender.kt              # Despacho unificado Bluetooth / Nube
         ├── ShareActivity.kt                # Receptor ACTION_SEND ("Compartir")

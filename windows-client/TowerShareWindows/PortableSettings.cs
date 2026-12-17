@@ -14,9 +14,9 @@ namespace TowerShareWindows
         public bool AutoReconnect { get; set; } = true;
         public bool StartMinimized { get; set; } = true;
 
-        // Modo Nube (Supabase)
-        public string SupabaseUrl { get; set; } = string.Empty;
-        public string SupabaseAnonKey { get; set; } = string.Empty;
+        // Modo Nube (Firebase Realtime Database + Auth REST)
+        public string FirebaseDbUrl { get; set; } = string.Empty;
+        public string FirebaseApiKey { get; set; } = string.Empty;
         public string CloudUsername { get; set; } = string.Empty;
         public string AccessToken { get; set; } = string.Empty;
         public string RefreshToken { get; set; } = string.Empty;

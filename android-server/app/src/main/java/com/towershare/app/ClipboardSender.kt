@@ -16,7 +16,7 @@ object ClipboardSender {
             (!BluetoothServerService.isRunning && store.syncMode == CloudSessionStore.MODE_CLOUD)
 
         if (useCloud) {
-            if (!store.hasSupabaseConfig() || !store.hasSavedSession()) {
+            if (!store.hasCloudConfig() || !store.hasSavedSession()) {
                 Toast.makeText(appContext, appContext.getString(R.string.toast_cloud_no_session), Toast.LENGTH_LONG).show()
             } else {
                 CloudSyncService.sendTextAsync(appContext, text)

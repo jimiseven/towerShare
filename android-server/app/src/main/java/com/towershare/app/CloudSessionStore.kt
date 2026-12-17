@@ -4,16 +4,23 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import io.github.jan.supabase.auth.SessionManager
-import io.github.jan.supabase.auth.user.UserSession
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+@Serializable
+data class FirebaseSession(
+    val idToken: String,
+    val refreshToken: String,
+    val localId: String,
+    val expiresAtMs: Long
+)
+
 /**
- * Almacén seguro (EncryptedSharedPreferences) para configuración de Supabase,
- * modo activo (bluetooth / cloud) y sesión JWT del usuario.
+ * Almacén seguro (EncryptedSharedPreferences) para configuración de Firebase Realtime Database,
+ * modo activo y sesión JWT de Firebase Auth.
  */
-class CloudSessionStore(context: Context) : SessionManager {
+class CloudSessionStore(context: Context) {
 
     companion object {
         const val MODE_BT_WINDOWS = "bt_windows"
@@ -25,10 +32,10 @@ class CloudSessionStore(context: Context) : SessionManager {
 
         private const val PREF_FILE = "towershare_cloud_prefs"
         private const val KEY_SYNC_MODE = "sync_mode"
-        private const val KEY_SUPABASE_URL = "supabase_url"
-        private const val KEY_SUPABASE_ANON_KEY = "supabase_anon_key"
+        private const val KEY_FIREBASE_DB_URL = "firebase_db_url"
+        private const val KEY_FIREBASE_API_KEY = "firebase_api_key"
         private const val KEY_USERNAME = "username"
-        private const val KEY_SESSION_JSON = "session_json"
+        private const val KEY_SESSION_JSON = "firebase_session_json"
         private const val KEY_AUTO_START_BOOT = "auto_start_boot"
         private const val KEY_SERVICE_WAS_RUNNING = "service_was_running"
         private const val KEY_DIRECT_CLIPBOARD = "direct_clipboard"
@@ -36,6 +43,13 @@ class CloudSessionStore(context: Context) : SessionManager {
         fun normalizeEmail(rawUser: String): String {
             val clean = rawUser.trim().lowercase()
             return if (clean.contains("@")) clean else "$clean@$INTERNAL_EMAIL_DOMAIN"
+        }
+
+        fun normalizeDbUrl(rawUrl: String): String {
+            return rawUrl.trim()
+                .removeSuffix("/.json")
+                .removeSuffix(".json")
+                .trimEnd('/')
         }
     }
 
@@ -74,13 +88,13 @@ class CloudSessionStore(context: Context) : SessionManager {
     fun isBluetoothMode(mode: String = syncMode): Boolean =
         mode == MODE_BT_WINDOWS || mode == MODE_BT_CHROME
 
-    var supabaseUrl: String
-        get() = prefs.getString(KEY_SUPABASE_URL, "")?.trim()?.trimEnd('/') ?: ""
-        set(value) = prefs.edit().putString(KEY_SUPABASE_URL, value.trim().trimEnd('/')).apply()
+    var firebaseDbUrl: String
+        get() = normalizeDbUrl(prefs.getString(KEY_FIREBASE_DB_URL, "") ?: "")
+        set(value) = prefs.edit().putString(KEY_FIREBASE_DB_URL, normalizeDbUrl(value)).apply()
 
-    var supabaseAnonKey: String
-        get() = prefs.getString(KEY_SUPABASE_ANON_KEY, "")?.trim() ?: ""
-        set(value) = prefs.edit().putString(KEY_SUPABASE_ANON_KEY, value.trim()).apply()
+    var firebaseApiKey: String
+        get() = prefs.getString(KEY_FIREBASE_API_KEY, "")?.trim() ?: ""
+        set(value) = prefs.edit().putString(KEY_FIREBASE_API_KEY, value.trim()).apply()
 
     var username: String
         get() = prefs.getString(KEY_USERNAME, "") ?: ""
@@ -98,11 +112,11 @@ class CloudSessionStore(context: Context) : SessionManager {
         get() = prefs.getBoolean(KEY_DIRECT_CLIPBOARD, false)
         set(value) = prefs.edit().putBoolean(KEY_DIRECT_CLIPBOARD, value).apply()
 
-    fun hasSupabaseConfig(): Boolean = supabaseUrl.isNotEmpty() && supabaseAnonKey.isNotEmpty()
+    fun hasCloudConfig(): Boolean = firebaseDbUrl.isNotEmpty() && firebaseApiKey.isNotEmpty()
 
-    fun hasSavedSession(): Boolean = !prefs.getString(KEY_SESSION_JSON, null).isNullOrEmpty()
+    fun hasSavedSession(): Boolean = loadSession() != null
 
-    override suspend fun saveSession(session: UserSession) {
+    fun saveSession(session: FirebaseSession) {
         try {
             val encoded = json.encodeToString(session)
             prefs.edit().putString(KEY_SESSION_JSON, encoded).apply()
@@ -111,18 +125,14 @@ class CloudSessionStore(context: Context) : SessionManager {
         }
     }
 
-    override suspend fun loadSession(): UserSession? {
+    fun loadSession(): FirebaseSession? {
         val raw = prefs.getString(KEY_SESSION_JSON, null) ?: return null
         return try {
-            json.decodeFromString<UserSession>(raw)
+            json.decodeFromString<FirebaseSession>(raw)
         } catch (e: Exception) {
             e.printStackTrace()
             null
         }
-    }
-
-    override suspend fun deleteSession() {
-        prefs.edit().remove(KEY_SESSION_JSON).apply()
     }
 
     fun clearAuth() {

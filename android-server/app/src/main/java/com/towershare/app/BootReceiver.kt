@@ -21,7 +21,7 @@ class BootReceiver : BroadcastReceiver() {
         if (!store.autoStartOnBoot || !store.serviceWasRunning) return
 
         if (store.syncMode == CloudSessionStore.MODE_CLOUD) {
-            if (!store.hasSupabaseConfig() || !store.hasSavedSession()) return
+            if (!store.hasCloudConfig() || !store.hasSavedSession()) return
             val serviceIntent = Intent(context, CloudSyncService::class.java).apply {
                 action = CloudSyncService.ACTION_START
             }

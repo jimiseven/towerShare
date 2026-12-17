@@ -3,10 +3,10 @@ const activeView = document.getElementById("active-view");
 
 const usernameInput = document.getElementById("username");
 const passwordInput = document.getElementById("password");
-const supaUrlInput = document.getElementById("supa-url");
-const supaKeyInput = document.getElementById("supa-key");
-const supaConfigBox = document.getElementById("supa-config-box");
-const btnToggleSupa = document.getElementById("btn-toggle-supa");
+const dbUrlInput = document.getElementById("supa-url");
+const apiKeyInput = document.getElementById("supa-key");
+const cfgBox = document.getElementById("supa-config-box");
+const btnToggleCfg = document.getElementById("btn-toggle-supa");
 const btnLogin = document.getElementById("btn-login");
 const loginError = document.getElementById("login-error");
 
@@ -29,24 +29,28 @@ function normalizeEmail(rawUser) {
   return `${clean}@${TS_CONFIG.INTERNAL_EMAIL_DOMAIN}`;
 }
 
+function normalizeDbUrl(rawUrl) {
+  return rawUrl.trim().replace(/\/\.json$/i, "").replace(/\/+$/, "");
+}
+
 async function refreshUI() {
   const stored = await chrome.storage.local.get([
-    "supabaseUrl",
-    "supabaseAnonKey",
+    "firebaseDbUrl",
+    "firebaseApiKey",
     "session"
   ]);
 
-  const url = stored.supabaseUrl || TS_CONFIG.DEFAULT_SUPABASE_URL || "";
-  const key = stored.supabaseAnonKey || TS_CONFIG.DEFAULT_SUPABASE_ANON_KEY || "";
+  const url = stored.firebaseDbUrl || TS_CONFIG.DEFAULT_FIREBASE_DB_URL || "";
+  const key = stored.firebaseApiKey || TS_CONFIG.DEFAULT_FIREBASE_API_KEY || "";
 
-  supaUrlInput.value = url;
-  supaKeyInput.value = key;
+  dbUrlInput.value = url;
+  apiKeyInput.value = key;
 
   if (!url || !key) {
-    supaConfigBox.classList.remove("hidden");
+    cfgBox.classList.remove("hidden");
   }
 
-  if (stored.session?.access_token) {
+  if (stored.session?.idToken && stored.session?.localId) {
     document.body.classList.remove("login-mode");
     loginView.classList.add("hidden");
     activeView.classList.remove("hidden");
@@ -57,20 +61,20 @@ async function refreshUI() {
   }
 }
 
-btnToggleSupa.addEventListener("click", () => {
-  supaConfigBox.classList.toggle("hidden");
+btnToggleCfg.addEventListener("click", () => {
+  cfgBox.classList.toggle("hidden");
 });
 
 btnLogin.addEventListener("click", async () => {
   clearError();
   const userRaw = usernameInput.value.trim();
   const password = passwordInput.value;
-  const supabaseUrl = supaUrlInput.value.trim().replace(/\/+$/, "");
-  const supabaseAnonKey = supaKeyInput.value.trim();
+  const firebaseDbUrl = normalizeDbUrl(dbUrlInput.value);
+  const firebaseApiKey = apiKeyInput.value.trim();
 
-  if (!supabaseUrl || !supabaseAnonKey) {
-    supaConfigBox.classList.remove("hidden");
-    showError("Ingresa la URL y Anon Key de tu proyecto Supabase.");
+  if (!firebaseDbUrl || !firebaseApiKey) {
+    cfgBox.classList.remove("hidden");
+    showError("Ingresa la URL de Realtime Database y el Web API Key de Firebase.");
     return;
   }
   if (!userRaw || !password) {
@@ -83,19 +87,37 @@ btnLogin.addEventListener("click", async () => {
 
   try {
     const email = normalizeEmail(userRaw);
-    const client = window.supabase.createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { persistSession: false, detectSessionInUrl: false }
-    });
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(firebaseApiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email,
+          password,
+          returnSecureToken: true
+        })
+      }
+    );
 
-    const { data, error } = await client.auth.signInWithPassword({ email, password });
-    if (error || !data?.session) {
-      throw new Error(error?.message || "Credenciales inválidas.");
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok || !payload?.idToken || !payload?.localId) {
+      const apiMsg = payload?.error?.message || "Credenciales inválidas.";
+      throw new Error(apiMsg);
     }
 
+    const expiresInSec = Number(payload.expiresIn) || 3600;
+    const session = {
+      idToken: payload.idToken,
+      refreshToken: payload.refreshToken || "",
+      localId: payload.localId,
+      expiresAtMs: Date.now() + expiresInSec * 1000
+    };
+
     await chrome.storage.local.set({
-      supabaseUrl,
-      supabaseAnonKey,
-      session: data.session,
+      firebaseDbUrl,
+      firebaseApiKey,
+      session,
       username: userRaw
     });
 

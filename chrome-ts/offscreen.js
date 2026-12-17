@@ -1,15 +1,16 @@
-let supabaseClient = null;
-let realtimeChannel = null;
-let currentUserId = null;
-let currentConfigKey = null;
+let eventSource = null;
 let lastConfig = null;
 let lastSession = null;
 let lastWrittenText = "";
 let lastProcessedEpochMs = 0;
+let lastSseActivityAt = 0;
 let reconnectTimer = null;
+let refreshTimer = null;
+let reconnectDelayMs = 1500;
 let isSubscribed = false;
 let initInProgress = false;
 let keepAlivePort = null;
+let currentClipState = null;
 
 function connectKeepAlivePort() {
   try {
@@ -43,7 +44,6 @@ function notifyBackground(action, payload = {}) {
 }
 
 async function writeToWindowsClipboard(text) {
-  // Intentar primero con Clipboard API moderna
   try {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       await navigator.clipboard.writeText(text);
@@ -51,7 +51,6 @@ async function writeToWindowsClipboard(text) {
     }
   } catch (_) {}
 
-  // Respaldo con textarea oculto + execCommand('copy')
   const helper = document.getElementById("clip-helper");
   if (!helper) return false;
   helper.value = text;
@@ -66,7 +65,6 @@ async function writeToWindowsClipboard(text) {
 }
 
 async function readWindowsClipboard() {
-  // 1. Clipboard API moderna (requiere permiso clipboardRead y offscreen reason CLIPBOARD)
   try {
     if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
       const text = await navigator.clipboard.readText();
@@ -76,7 +74,6 @@ async function readWindowsClipboard() {
     }
   } catch (_) {}
 
-  // 2. Respaldo con textarea + execCommand('paste')
   const helper = document.getElementById("clip-helper");
   if (!helper) return { ok: false, error: "Sin helper DOM" };
   helper.value = "";
@@ -93,34 +90,120 @@ async function readWindowsClipboard() {
   return { ok: false, error: "No se pudo leer el portapapeles desde offscreen." };
 }
 
-function isSocketHealthy() {
-  const socketConnected = Boolean(supabaseClient?.realtime?.isConnected?.());
-  const channelJoined = realtimeChannel?.state === "joined";
-  return Boolean(realtimeChannel && isSubscribed && socketConnected && channelJoined);
+function parseEpochMs(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) return num;
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return null;
 }
 
-function scheduleReconnect(config, session) {
+function isSocketHealthy() {
+  const open = Boolean(eventSource && eventSource.readyState === EventSource.OPEN);
+  const freshKeepAlive = (Date.now() - lastSseActivityAt) < 75000;
+  return Boolean(open && isSubscribed && freshKeepAlive);
+}
+
+function closeEventSource() {
+  isSubscribed = false;
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+  if (eventSource) {
+    try { eventSource.close(); } catch (_) {}
+    eventSource = null;
+  }
+}
+
+function scheduleReconnect(delayOverrideMs = null) {
   if (reconnectTimer) return;
+  const delay = typeof delayOverrideMs === "number" ? delayOverrideMs : reconnectDelayMs;
+  reconnectDelayMs = Math.min(reconnectDelayMs + 1500, 6000);
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    if (currentUserId && (config || lastConfig) && (session || lastSession)) {
-      await subscribeRealtime(config || lastConfig, session || lastSession);
+    if (lastConfig && lastSession?.refreshToken) {
+      await subscribeRealtime(lastConfig, lastSession);
     }
-  }, 2000);
+  }, delay);
 }
 
 window.addEventListener("online", () => {
-  if (currentUserId && lastConfig && lastSession && !isSocketHealthy()) {
+  if (lastConfig && lastSession?.idToken && !isSocketHealthy()) {
+    reconnectDelayMs = 1500;
     subscribeRealtime(lastConfig, lastSession);
   }
 });
 
-async function handleIncomingRecord(record) {
-  if (!record || record.source_device === "chrome") return;
-  if (!record.content) return;
+async function refreshFirebaseToken(config, session) {
+  if (!config?.firebaseApiKey || !session?.refreshToken) return null;
+  try {
+    const resp = await fetch(
+      `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(config.firebaseApiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(session.refreshToken)}`
+      }
+    );
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (!data?.id_token) return null;
 
-  const parsedMs = record.updated_at ? Date.parse(record.updated_at) : NaN;
-  if (!Number.isNaN(parsedMs)) {
+    const updated = {
+      idToken: data.id_token,
+      refreshToken: data.refresh_token || session.refreshToken,
+      localId: data.user_id || session.localId,
+      expiresAtMs: Date.now() + (Number(data.expires_in) || 3600) * 1000
+    };
+    lastSession = updated;
+    notifyBackground("SAVE_SESSION", { session: updated });
+    return updated;
+  } catch (e) {
+    console.warn("[ts-offscreen] Error refrescando token Firebase:", e);
+    return null;
+  }
+}
+
+function scheduleProactiveRefresh() {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+  const expiresAt = Number(lastSession?.expiresAtMs) || 0;
+  if (!expiresAt) return;
+  const msUntilRefresh = Math.max(expiresAt - Date.now() - 300000, 15000);
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null;
+    if (!lastConfig || !lastSession?.refreshToken) return;
+    const refreshed = await refreshFirebaseToken(lastConfig, lastSession);
+    if (refreshed) {
+      await subscribeRealtime(lastConfig, refreshed);
+    }
+  }, msUntilRefresh);
+}
+
+async function handleIncomingRecord(record, isInitialPut = false) {
+  if (!record || typeof record !== "object") return;
+  if (record.source_device === "chrome" || !record.content) return;
+
+  const parsedMs = parseEpochMs(record.updated_at);
+  if (isInitialPut) {
+    if (parsedMs !== null) {
+      const isFreshColdStart = lastProcessedEpochMs === 0 && (Date.now() - parsedMs) <= 30000;
+      const isNewerReconnect = lastProcessedEpochMs > 0 && parsedMs > lastProcessedEpochMs;
+      if (!isFreshColdStart && !isNewerReconnect) {
+        if (parsedMs > lastProcessedEpochMs) lastProcessedEpochMs = parsedMs;
+        return;
+      }
+      lastProcessedEpochMs = parsedMs;
+    } else {
+      return;
+    }
+  } else if (parsedMs !== null) {
     if (parsedMs < lastProcessedEpochMs) return;
     if (parsedMs === lastProcessedEpochMs && record.content === lastWrittenText) return;
     lastProcessedEpochMs = parsedMs;
@@ -143,107 +226,120 @@ async function handleIncomingRecord(record) {
 }
 
 async function subscribeRealtime(config, session) {
-  if (!supabaseClient || !currentUserId) return;
+  if (!config?.firebaseDbUrl || !session?.idToken || !session?.localId) return;
 
-  if (realtimeChannel) {
-    try {
-      await supabaseClient.removeChannel(realtimeChannel);
-    } catch (_) {}
-    realtimeChannel = null;
+  closeEventSource();
+
+  // Refresco preventivo si el idToken caduca en < 5 minutos
+  if (!session.expiresAtMs || (session.expiresAtMs - Date.now()) < 300000) {
+    const refreshed = await refreshFirebaseToken(config, session);
+    if (refreshed) {
+      session = refreshed;
+    }
   }
 
-  isSubscribed = false;
+  lastConfig = config;
+  lastSession = session;
   notifyBackground("STATUS_CHANGED", { status: "CONNECTING" });
 
-  realtimeChannel = supabaseClient
-    .channel(`clipboard-sync-${currentUserId}`, {
-      config: {
-        broadcast: {
-          self: false,
-          ack: false
+  const streamUrl = `${config.firebaseDbUrl}/clips/${encodeURIComponent(session.localId)}.json?auth=${encodeURIComponent(session.idToken)}`;
+  let isInitialPut = true;
+
+  const es = new EventSource(streamUrl);
+  eventSource = es;
+
+  es.addEventListener("open", () => {
+    if (eventSource !== es) return;
+    isSubscribed = true;
+    lastSseActivityAt = Date.now();
+    reconnectDelayMs = 1500;
+    notifyBackground("STATUS_CHANGED", { status: "ON" });
+    scheduleProactiveRefresh();
+  });
+
+  es.addEventListener("keep-alive", () => {
+    if (eventSource !== es) return;
+    lastSseActivityAt = Date.now();
+  });
+
+  es.addEventListener("put", async (ev) => {
+    if (eventSource !== es) return;
+    lastSseActivityAt = Date.now();
+    try {
+      const parsed = JSON.parse(ev.data);
+      const path = parsed?.path || "/";
+      if (path === "/") {
+        currentClipState = parsed?.data && typeof parsed.data === "object" ? parsed.data : null;
+        const wasInitial = isInitialPut;
+        isInitialPut = false;
+        await handleIncomingRecord(currentClipState, wasInitial);
+      } else {
+        const key = path.replace(/^\/+/, "");
+        if (key) {
+          currentClipState = { ...(currentClipState || {}), [key]: parsed?.data };
+          await handleIncomingRecord(currentClipState, false);
         }
       }
-    })
-    .on(
-      "broadcast",
-      { event: "clip" },
-      async (msg) => {
-        await handleIncomingRecord(msg?.payload);
+    } catch (_) {}
+  });
+
+  es.addEventListener("patch", async (ev) => {
+    if (eventSource !== es) return;
+    lastSseActivityAt = Date.now();
+    try {
+      const parsed = JSON.parse(ev.data);
+      if (parsed?.data && typeof parsed.data === "object") {
+        currentClipState = { ...(currentClipState || {}), ...parsed.data };
+        await handleIncomingRecord(currentClipState, false);
       }
-    )
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "clipboard_sync",
-        filter: `user_id=eq.${currentUserId}`
-      },
-      async (payload) => {
-        await handleIncomingRecord(payload?.new);
-      }
-    )
-    .subscribe((status) => {
-      if (status === "SUBSCRIBED") {
-        isSubscribed = true;
-        notifyBackground("STATUS_CHANGED", { status: "ON" });
-      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-        isSubscribed = false;
-        notifyBackground("STATUS_CHANGED", { status: "ERROR" });
-        scheduleReconnect(config, session);
-      }
-    });
+    } catch (_) {}
+  });
+
+  es.addEventListener("auth_revoked", async () => {
+    if (eventSource !== es) return;
+    closeEventSource();
+    notifyBackground("STATUS_CHANGED", { status: "CONNECTING" });
+    const refreshed = await refreshFirebaseToken(lastConfig, lastSession);
+    if (refreshed) {
+      await subscribeRealtime(lastConfig, refreshed);
+    } else {
+      notifyBackground("STATUS_CHANGED", { status: "ERROR" });
+      scheduleReconnect();
+    }
+  });
+
+  es.addEventListener("cancel", () => {
+    if (eventSource !== es) return;
+    closeEventSource();
+    notifyBackground("STATUS_CHANGED", { status: "ERROR" });
+    scheduleReconnect();
+  });
+
+  es.onerror = async () => {
+    if (eventSource !== es) return;
+    closeEventSource();
+    notifyBackground("STATUS_CHANGED", { status: "ERROR" });
+    // Si el token expiró durante suspensión, refrescar antes de reintentar
+    if (lastSession?.refreshToken && (!lastSession.expiresAtMs || lastSession.expiresAtMs - Date.now() < 60000)) {
+      await refreshFirebaseToken(lastConfig, lastSession);
+    }
+    scheduleReconnect();
+  };
 }
 
 async function initClient(config, session) {
   if (initInProgress) return;
   initInProgress = true;
   try {
-    if (!config?.supabaseUrl || !config?.supabaseAnonKey || !session?.access_token) {
+    if (!config?.firebaseDbUrl || !config?.firebaseApiKey || !session?.idToken || !session?.localId) {
+      closeEventSource();
       notifyBackground("STATUS_CHANGED", { status: "OFF" });
       return;
     }
 
     lastConfig = config;
     lastSession = session;
-
-    const configKey = `${config.supabaseUrl}|${config.supabaseAnonKey}`;
-    if (!supabaseClient || currentConfigKey !== configKey) {
-      currentConfigKey = configKey;
-      supabaseClient = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: true,
-          detectSessionInUrl: false
-        }
-      });
-
-      supabaseClient.auth.onAuthStateChange((event, updatedSession) => {
-        if ((event === "TOKEN_REFRESHED" || event === "SIGNED_IN") && updatedSession) {
-          lastSession = updatedSession;
-          currentUserId = updatedSession.user?.id || currentUserId;
-          notifyBackground("SAVE_SESSION", { session: updatedSession });
-        }
-      });
-    }
-
-    const { data, error } = await supabaseClient.auth.setSession({
-      access_token: session.access_token,
-      refresh_token: session.refresh_token
-    });
-
-    if (error || !data?.session?.user) {
-      console.error("[ts-offscreen] Sesión inválida o expirada:", error);
-      notifyBackground("STATUS_CHANGED", { status: "ERROR" });
-      return;
-    }
-
-    currentUserId = data.session.user.id;
-    if (data.session.access_token !== session.access_token) {
-      notifyBackground("SAVE_SESSION", { session: data.session });
-    }
-
-    await subscribeRealtime(config, data.session);
+    await subscribeRealtime(config, session);
   } finally {
     initInProgress = false;
   }
@@ -261,22 +357,22 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       case "UPDATE_SESSION": {
-        if (supabaseClient && message.session?.access_token) {
+        if (message.session?.idToken) {
           lastSession = message.session;
-          await supabaseClient.auth.setSession({
-            access_token: message.session.access_token,
-            refresh_token: message.session.refresh_token
-          }).catch(() => {});
+          if (lastConfig && (!isSocketHealthy())) {
+            await subscribeRealtime(lastConfig, lastSession);
+          } else {
+            scheduleProactiveRefresh();
+          }
         }
         sendResponse({ ok: true });
         break;
       }
 
       case "PING": {
-        if (!supabaseClient || !currentUserId) {
+        if (!lastConfig || !lastSession?.idToken) {
           await initClient(message.config, message.session);
         } else if (!isSocketHealthy()) {
-          isSubscribed = false;
           await subscribeRealtime(message.config, message.session);
         }
         sendResponse({ ok: true, subscribed: isSocketHealthy() });
@@ -286,27 +382,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case "READ_CLIPBOARD": {
         const res = await readWindowsClipboard();
         sendResponse(res);
-        break;
-      }
-
-      case "SEND_BROADCAST": {
-        let sent = false;
-        if (isSocketHealthy() && message.payload) {
-          try {
-            realtimeChannel.send({
-              type: "broadcast",
-              event: "clip",
-              payload: message.payload
-            });
-            sent = true;
-          } catch (_) {
-            isSubscribed = false;
-          }
-        } else if (supabaseClient && currentUserId && !initInProgress) {
-          isSubscribed = false;
-          scheduleReconnect(lastConfig, lastSession);
-        }
-        sendResponse({ ok: sent });
         break;
       }
 

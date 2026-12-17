@@ -32,7 +32,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Servicio en primer plano para Modo Nube (Supabase Realtime WebSocket).
+ * Servicio en primer plano para Modo Nube (Firebase Realtime Database SSE).
  * Incluye Watchdog cada 25s, WifiLock de baja latencia, recuperación automática al desbloquear
  * pantalla, reconexión instantánea en cambios Wi-Fi <-> Datos móviles e inyección sin abrir la app.
  */
@@ -56,16 +56,16 @@ class CloudSyncService : Service() {
 
         private val sharedScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         @Volatile
-        private var sharedManager: SupabaseSyncManager? = null
+        private var sharedManager: FirebaseSyncManager? = null
 
         /**
-         * Envía texto a la nube (Supabase) de forma asíncrona desde ShareActivity / TransparentSendActivity.
+         * Envía texto a la nube (Firebase) de forma asíncrona desde ShareActivity / TransparentSendActivity.
          */
         fun sendTextAsync(appContext: Context, text: String) {
             val mainHandler = Handler(Looper.getMainLooper())
             sharedScope.launch {
                 val ok = try {
-                    val manager = sharedManager ?: SupabaseSyncManager(appContext).also { sharedManager = it }
+                    val manager = sharedManager ?: FirebaseSyncManager(appContext).also { sharedManager = it }
                     manager.upsertClipboard(text)
                 } catch (e: Exception) {
                     e.printStackTrace()
@@ -84,7 +84,7 @@ class CloudSyncService : Service() {
     }
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private lateinit var syncManager: SupabaseSyncManager
+    private lateinit var syncManager: FirebaseSyncManager
     private lateinit var clipboardInjector: ClipboardInjector
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var unlockReceiver: BroadcastReceiver? = null
@@ -100,7 +100,7 @@ class CloudSyncService : Service() {
         super.onCreate()
         createNotificationChannel()
         clipboardInjector = ClipboardInjector(this)
-        syncManager = SupabaseSyncManager(this)
+        syncManager = FirebaseSyncManager(this)
         sharedManager = syncManager
     }
 
@@ -112,10 +112,10 @@ class CloudSyncService : Service() {
         }
 
         CloudSessionStore(this).serviceWasRunning = true
-        startForegroundServiceNotification("Conectando a la nube (ts)...")
+        startForegroundServiceNotification("Conectando a Firebase...")
         isRunning = true
         isConnected = false
-        statusText = "Conectando a Supabase..."
+        statusText = "Conectando a Firebase..."
         notifyState()
 
         acquireWifiLock()
@@ -141,7 +141,6 @@ class CloudSyncService : Service() {
             while (isActive && isRunning) {
                 try {
                     syncManager.connectRealtime(
-                        scope = this,
                         onTextReceived = { text ->
                             clipboardInjector.dispatchToClipboard(text)
                         },
@@ -150,15 +149,11 @@ class CloudSyncService : Service() {
                             statusText = message
                             updateNotification(message)
                             notifyState()
-                        },
-                        onConnectionLost = {
-                            if (isRunning) {
-                                isConnected = false
-                                triggerReconnect(force = false)
-                            }
                         }
                     )
-                    break
+                    if (isRunning && isActive) {
+                        delay(1000)
+                    }
                 } catch (e: Exception) {
                     e.printStackTrace()
                     isConnected = false
@@ -344,7 +339,7 @@ class CloudSyncService : Service() {
                 "TowerShare Modo Nube",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Mantiene activa la sincronización en la nube por Supabase"
+                description = "Mantiene activa la sincronización en la nube por Firebase"
             }
             manager.createNotificationChannel(channel)
         }

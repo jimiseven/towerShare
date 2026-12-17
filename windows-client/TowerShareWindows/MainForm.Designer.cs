@@ -92,7 +92,7 @@ namespace TowerShareWindows
             this.btnModeCloud.Font = new System.Drawing.Font("Segoe UI", 9F, System.Drawing.FontStyle.Bold);
             this.btnModeCloud.Location = new System.Drawing.Point(216, 0);
             this.btnModeCloud.Size = new System.Drawing.Size(208, 30);
-            this.btnModeCloud.Text = "Nube (Supabase)";
+            this.btnModeCloud.Text = "Nube (Firebase)";
             this.btnModeCloud.Click += new System.EventHandler(this.BtnModeCloud_Click);
 
             // pnlStatus
@@ -219,14 +219,14 @@ namespace TowerShareWindows
             this.txtSupabaseUrl.BackColor = System.Drawing.Color.FromArgb(20, 22, 26);
             this.txtSupabaseUrl.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.txtSupabaseUrl.ForeColor = System.Drawing.Color.FromArgb(226, 232, 240);
-            this.txtSupabaseUrl.PlaceholderText = "https://xxx.supabase.co";
+            this.txtSupabaseUrl.PlaceholderText = "https://proyecto-default-rtdb.firebaseio.com";
             this.txtSupabaseUrl.Location = new System.Drawing.Point(0, 0);
             this.txtSupabaseUrl.Size = new System.Drawing.Size(400, 22);
 
             this.txtSupabaseKey.BackColor = System.Drawing.Color.FromArgb(20, 22, 26);
             this.txtSupabaseKey.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.txtSupabaseKey.ForeColor = System.Drawing.Color.FromArgb(226, 232, 240);
-            this.txtSupabaseKey.PlaceholderText = "Supabase Anon Key";
+            this.txtSupabaseKey.PlaceholderText = "Firebase Web API Key";
             this.txtSupabaseKey.UseSystemPasswordChar = true;
             this.txtSupabaseKey.Location = new System.Drawing.Point(0, 25);
             this.txtSupabaseKey.Size = new System.Drawing.Size(400, 22);

@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "clips": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['content', 'source_device', 'updated_at']) && newData.child('content').isString() && newData.child('source_device').isString() && (newData.child('source_device').val() === 'chrome' || newData.child('source_device').val() === 'android' || newData.child('source_device').val() === 'windows')"
+      }
+    }
+  }
+}

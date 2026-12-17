@@ -126,7 +126,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Tarjeta Modo Nube (Supabase + Extensión Chrome ts) -->
+        <!-- Tarjeta Modo Nube (Firebase + Extensión Chrome ts) -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardCloud"
             android:layout_width="match_parent"
@@ -145,7 +145,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Modo Nube (Extensión Chrome ts)"
+                    android:text="Modo Nube (Firebase Realtime)"
                     android:textStyle="bold"
                     android:textSize="16sp"
                     android:textColor="@color/black" />
@@ -207,7 +207,7 @@
                         style="@style/Widget.MaterialComponents.Button.TextButton"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="⚙️ Configurar Supabase (URL y Anon Key)"
+                        android:text="⚙️ Configurar Firebase (DB URL y Web API Key)"
                         android:layout_marginTop="4dp" />
 
                     <LinearLayout
@@ -220,7 +220,7 @@
                         <com.google.android.material.textfield.TextInputLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:hint="Supabase URL (https://xxx.supabase.co)">
+                            android:hint="Firebase DB URL (https://xxx-default-rtdb.firebaseio.com)">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/etSupabaseUrl"
@@ -233,7 +233,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
-                            android:hint="Supabase Anon Key">
+                            android:hint="Firebase Web API Key">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/etSupabaseKey"
@@ -387,7 +387,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="• Modo Bluetooth: Empareja tu celular con Windows, inicia el servidor y conecta desde la app de escritorio.\n• Modo Nube (ts): Inicia sesión con tu cuenta Supabase para sincronizar por internet con la extensión 'ts' de Chrome (Alt+V con texto seleccionado o Ctrl+C).\n• Desde Android hacia PC (1 toque): Pulsa '📤 Enviar Portapapeles' en la notificación, añade el botón rápido 'Enviar a PC (ts)' o usa 'Compartir'."
+                    android:text="• BT Windows / BT Notas: Conecta directo con TowerShareWindows.exe o la extensión 'Notas' BLE de Chrome.\n• Modo Nube (ts): Inicia sesión con tu cuenta Firebase (Realtime Database) para sincronizar por internet con 'ts' en Chrome o Windows portable.\n• Desde Android hacia PC (1 toque): Pulsa '📤 Enviar Portapapeles' en la notificación, añade el Tile rápido 'Enviar a PC (ts)' o usa 'Compartir'."
                     android:textSize="13sp"
                     android:textColor="#444444"
                     android:lineSpacingExtra="4dp"

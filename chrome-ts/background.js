@@ -13,6 +13,10 @@ let syncWriteTimer = null;
 let lastSentText = "";
 let lastSentAt = 0;
 
+function normalizeDbUrl(rawUrl) {
+  return String(rawUrl || "").trim().replace(/\/\.json$/i, "").replace(/\/+$/, "");
+}
+
 function updateBadge(status) {
   currentStatus = status;
   if (status === "ON") {
@@ -43,15 +47,15 @@ async function getStoredState(forceReload = false) {
     return cachedState;
   }
   const data = await chrome.storage.local.get([
-    "supabaseUrl",
-    "supabaseAnonKey",
+    "firebaseDbUrl",
+    "firebaseApiKey",
     "session",
     "username",
     "lastSync"
   ]);
   cachedState = {
-    supabaseUrl: (data.supabaseUrl || TS_CONFIG.DEFAULT_SUPABASE_URL || "").trim().replace(/\/+$/, ""),
-    supabaseAnonKey: (data.supabaseAnonKey || TS_CONFIG.DEFAULT_SUPABASE_ANON_KEY || "").trim(),
+    firebaseDbUrl: normalizeDbUrl(data.firebaseDbUrl || TS_CONFIG.DEFAULT_FIREBASE_DB_URL || ""),
+    firebaseApiKey: (data.firebaseApiKey || TS_CONFIG.DEFAULT_FIREBASE_API_KEY || "").trim(),
     session: data.session || null,
     username: data.username || "",
     lastSync: data.lastSync || null
@@ -67,29 +71,35 @@ async function saveSession(session) {
 }
 
 /**
- * Refresca el access_token directamente vía REST si expiró.
+ * Refresca el idToken de Firebase directamente vía REST (securetoken.googleapis.com).
  */
 async function refreshAccessToken(state) {
-  if (!state?.session?.refresh_token || !state.supabaseUrl || !state.supabaseAnonKey) {
+  if (!state?.session?.refreshToken || !state.firebaseApiKey) {
     return null;
   }
-  const res = await fetch(`${state.supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
-    method: "POST",
-    headers: {
-      "apikey": state.supabaseAnonKey,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({ refresh_token: state.session.refresh_token }),
-    keepalive: true
-  });
+  const res = await fetch(
+    `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(state.firebaseApiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(state.session.refreshToken)}`,
+      keepalive: true
+    }
+  );
   if (!res.ok) {
     return null;
   }
-  const newSession = await res.json();
-  if (!newSession?.access_token) return null;
+  const data = await res.json();
+  if (!data?.id_token) return null;
+
+  const newSession = {
+    idToken: data.id_token,
+    refreshToken: data.refresh_token || state.session.refreshToken,
+    localId: data.user_id || state.session.localId,
+    expiresAtMs: Date.now() + (Number(data.expires_in) || 3600) * 1000
+  };
 
   await saveSession(newSession);
-  // Sincronizar nuevo token con offscreen si está abierto
   if (await hasOffscreenDocument()) {
     chrome.runtime.sendMessage({
       target: "offscreen",
@@ -101,8 +111,8 @@ async function refreshAccessToken(state) {
 }
 
 /**
- * Envío DIRECTO vía REST desde el Service Worker:
- * 0 ms de dependencia con offscreen.js o estado de WebSocket.
+ * Envío DIRECTO vía PUT REST a Firebase RTDB desde el Service Worker:
+ * 0 ms de dependencia con offscreen.js.
  */
 async function sendTextDirect(text, allowRapidDuplicate = false) {
   const clean = typeof text === "string" ? text : "";
@@ -111,22 +121,21 @@ async function sendTextDirect(text, allowRapidDuplicate = false) {
   }
 
   const now = Date.now();
-  // Filtrar solo dobles disparos de la misma pulsación (<180ms)
   if (clean === lastSentText && now - lastSentAt < (allowRapidDuplicate ? 150 : 250)) {
     return { ok: true, skipped: true };
   }
 
   let state = await getStoredState();
-  if (!state.supabaseUrl || !state.supabaseAnonKey || !state.session?.access_token) {
+  if (!state.firebaseDbUrl || !state.firebaseApiKey || !state.session?.idToken) {
     state = await getStoredState(true);
   }
-  if (!state.supabaseUrl || !state.supabaseAnonKey || !state.session?.access_token || !state.session?.user?.id) {
+  if (!state.firebaseDbUrl || !state.firebaseApiKey || !state.session?.idToken || !state.session?.localId) {
     return { ok: false, error: "Sin sesión activa." };
   }
 
-  // Refresco preventivo si el token expira en <60s
-  const expiresAtSec = state.session.expires_at || 0;
-  if (expiresAtSec > 0 && expiresAtSec - Math.floor(now / 1000) < 60) {
+  // Refresco preventivo si el idToken expira en < 2 minutos
+  const expiresAtMs = Number(state.session.expiresAtMs) || 0;
+  if (expiresAtMs > 0 && expiresAtMs - now < 120000) {
     const refreshed = await refreshAccessToken(state);
     if (refreshed) {
       state = await getStoredState();
@@ -135,111 +144,53 @@ async function sendTextDirect(text, allowRapidDuplicate = false) {
 
   lastSentText = clean;
   lastSentAt = now;
-  const nowIso = new Date().toISOString();
   const payload = {
     content: clean,
     source_device: "chrome",
-    updated_at: nowIso
+    updated_at: now
   };
 
-  // Vía rápida 1: Broadcast en RAM por WebSocket ya conectado (~1ms local)
-  let wsBroadcastOk = false;
-  try {
-    const wsRes = await chrome.runtime.sendMessage({
-      target: "offscreen",
-      action: "SEND_BROADCAST",
-      payload
-    });
-    wsBroadcastOk = Boolean(wsRes?.ok);
-  } catch (_) {}
-
-  const doRestBroadcast = async (accessToken) => {
-    return await fetch(`${state.supabaseUrl}/realtime/v1/api/broadcast`, {
-      method: "POST",
-      headers: {
-        "apikey": state.supabaseAnonKey,
-        "Authorization": `Bearer ${accessToken}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        messages: [
-          {
-            topic: `clipboard-sync-${state.session.user.id}`,
-            event: "clip",
-            payload
-          }
-        ]
-      }),
+  const doPut = async (idToken) => {
+    const url = `${state.firebaseDbUrl}/clips/${encodeURIComponent(state.session.localId)}.json?auth=${encodeURIComponent(idToken)}&print=silent`;
+    return await fetch(url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
       keepalive: true
     });
-  };
-
-  // Vía 2 (en paralelo): Persistencia REST en PostgreSQL con el mismo updated_at
-  const doUpsert = async (accessToken) => {
-    return await fetch(`${state.supabaseUrl}/rest/v1/clipboard_sync?on_conflict=user_id`, {
-      method: "POST",
-      headers: {
-        "apikey": state.supabaseAnonKey,
-        "Authorization": `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-        "Prefer": "resolution=merge-duplicates,return=minimal"
-      },
-      body: JSON.stringify({
-        user_id: state.session.user.id,
-        content: clean,
-        source_device: "chrome",
-        updated_at: nowIso
-      }),
-      keepalive: true
-    });
-  };
-
-  const runUpsertWithRetry = async () => {
-    let resp = await doUpsert(state.session.access_token);
-    if (resp.status === 401 || resp.status === 403) {
-      const refreshed = await refreshAccessToken(state);
-      if (refreshed?.access_token) {
-        resp = await doUpsert(refreshed.access_token);
-      }
-    }
-    if (!resp.ok && resp.status >= 500) {
-      await new Promise((r) => setTimeout(r, 350));
-      resp = await doUpsert(state.session.access_token);
-    }
-    return resp;
   };
 
   const lastSync = {
     direction: "ENVIADO",
     preview: clean.slice(0, 60),
-    at: nowIso
+    at: new Date(now).toISOString()
   };
 
-  // Si ya salió por el WebSocket caliente, persistir en segundo plano sin bloquear
-  if (wsBroadcastOk) {
-    scheduleLastSyncWrite(state, lastSync);
-    runUpsertWithRetry().catch((e) => console.warn("[ts] Error upsert background:", e));
-    return { ok: true };
-  }
-
-  // Si offscreen no estaba suscrito, lanzar REST Broadcast + UPSERT en paralelo
   try {
-    const restBroadcastPromise = doRestBroadcast(state.session.access_token).catch(() => null);
-    let resp = await runUpsertWithRetry();
-    const bResp = await restBroadcastPromise;
+    let resp = await doPut(state.session.idToken);
+    if (resp.status === 401 || resp.status === 403) {
+      const refreshed = await refreshAccessToken(state);
+      if (refreshed?.idToken) {
+        resp = await doPut(refreshed.idToken);
+      }
+    }
+    if (!resp.ok && resp.status >= 500) {
+      await new Promise((r) => setTimeout(r, 300));
+      resp = await doPut(state.session.idToken);
+    }
 
-    if (resp.ok || bResp?.ok) {
+    if (resp.ok) {
       scheduleLastSyncWrite(state, lastSync);
       return { ok: true };
     }
 
     const errText = await resp.text().catch(() => "");
-    console.error("[ts] Error upsert REST:", resp.status, errText);
+    console.error("[ts] Error PUT Firebase RTDB:", resp.status, errText);
     return { ok: false, error: `HTTP ${resp.status}` };
   } catch (err) {
     try {
-      await new Promise((r) => setTimeout(r, 400));
-      const retryResp = await doUpsert(state.session.access_token);
+      await new Promise((r) => setTimeout(r, 350));
+      const retryResp = await doPut(state.session.idToken);
       if (retryResp.ok) {
         scheduleLastSyncWrite(state, lastSync);
         return { ok: true };
@@ -272,8 +223,8 @@ async function ensureOffscreenDocument() {
   }
   creatingOffscreen = chrome.offscreen.createDocument({
     url: OFFSCREEN_URL,
-    reasons: ["CLIPBOARD", "WORKERS"],
-    justification: "Mantener conexión WebSocket Realtime con Supabase y escribir/leer portapapeles de Windows."
+    reasons: ["CLIPBOARD"],
+    justification: "Mantener stream SSE en tiempo real con Firebase y escribir/leer portapapeles de Windows."
   });
   try {
     await creatingOffscreen;
@@ -296,7 +247,7 @@ async function initOffscreenWithSession() {
   }
   initPromise = (async () => {
     const state = await getStoredState(true);
-    if (!state.supabaseUrl || !state.supabaseAnonKey || !state.session?.access_token) {
+    if (!state.firebaseDbUrl || !state.firebaseApiKey || !state.session?.idToken || !state.session?.localId) {
       await closeOffscreenDocument();
       return false;
     }
@@ -308,8 +259,8 @@ async function initOffscreenWithSession() {
         target: "offscreen",
         action: "INIT",
         config: {
-          supabaseUrl: state.supabaseUrl,
-          supabaseAnonKey: state.supabaseAnonKey
+          firebaseDbUrl: state.firebaseDbUrl,
+          firebaseApiKey: state.firebaseApiKey
         },
         session: state.session
       });
@@ -349,7 +300,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== KEEPALIVE_ALARM) return;
 
   const state = await getStoredState();
-  if (!state.session?.access_token || !state.supabaseUrl || !state.supabaseAnonKey) {
+  if (!state.session?.idToken || !state.firebaseDbUrl || !state.firebaseApiKey) {
     updateBadge("OFF");
     return;
   }
@@ -365,8 +316,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       target: "offscreen",
       action: "PING",
       config: {
-        supabaseUrl: state.supabaseUrl,
-        supabaseAnonKey: state.supabaseAnonKey
+        firebaseDbUrl: state.firebaseDbUrl,
+        firebaseApiKey: state.firebaseApiKey
       },
       session: state.session
     });
@@ -377,7 +328,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
 async function readClipboardAndSend() {
   const state = await getStoredState();
-  if (!state.session?.access_token || !state.supabaseUrl || !state.supabaseAnonKey) {
+  if (!state.session?.idToken || !state.firebaseDbUrl || !state.firebaseApiKey) {
     return { ok: false, error: "Sin sesión activa." };
   }
 
@@ -399,12 +350,9 @@ async function readClipboardAndSend() {
   }
 }
 
-// Puerto persistente desde offscreen para mantener el Service Worker caliente en RAM
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "offscreen-keepalive") return;
-  port.onMessage.addListener(() => {
-    // El mensaje reinicia el temporizador de inactividad de 30s en MV3
-  });
+  port.onMessage.addListener(() => {});
 });
 
 async function sendSelectionFromActiveTab(tab) {
@@ -422,7 +370,6 @@ async function sendSelectionFromActiveTab(tab) {
     url.startsWith("chrome-extension://");
 
   if (targetTab?.id && !isRestricted) {
-    // Ruta ultra-rápida (<1ms): consultar directo al content script residente sin reinyectar scripts
     try {
       const fastRes = await chrome.tabs.sendMessage(targetTab.id, {
         target: "content",
@@ -431,15 +378,12 @@ async function sendSelectionFromActiveTab(tab) {
       if (fastRes?.text && fastRes.text.trim()) {
         return await sendTextDirect(fastRes.text, true);
       }
-    } catch (_) {
-      // Tab abierta antes de recargar la extensión: usar scripting.executeScript como respaldo
-    }
+    } catch (_) {}
 
     try {
       const results = await chrome.scripting.executeScript({
         target: { tabId: targetTab.id, allFrames: true },
         func: async () => {
-          // 1. Selección en input / textarea / Shadow DOM
           let el = document.activeElement;
           while (el && el.shadowRoot && el.shadowRoot.activeElement) {
             el = el.shadowRoot.activeElement;
@@ -455,13 +399,11 @@ async function sendSelectionFromActiveTab(tab) {
             } catch (_) {}
           }
 
-          // 2. Selección normal en el documento
           try {
             const sel = window.getSelection()?.toString();
             if (sel && sel.trim()) return { text: sel, priority: 2 };
           } catch (_) {}
 
-          // 3. Respaldo: portapapeles si el documento tiene foco
           if (document.hasFocus() && navigator.clipboard?.readText) {
             try {
               const clip = await navigator.clipboard.readText();
@@ -485,11 +427,9 @@ async function sendSelectionFromActiveTab(tab) {
     }
   }
 
-  // Último respaldo: leer portapapeles desde offscreen
   return await readClipboardAndSend();
 }
 
-// Atajos de teclado (Alt+V en Chrome y Ctrl+Shift+1 global)
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command === "send-selection-alt-v") {
     await sendSelectionFromActiveTab(tab);
@@ -504,16 +444,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   (async () => {
     switch (message.action) {
       case "OFFSCREEN_READY": {
-        // Solo responder con INIT si no hay un initOffscreenWithSession() en progreso
         if (!initPromise) {
           const state = await getStoredState();
-          if (state.supabaseUrl && state.supabaseAnonKey && state.session?.access_token) {
+          if (state.firebaseDbUrl && state.firebaseApiKey && state.session?.idToken && state.session?.localId) {
             chrome.runtime.sendMessage({
               target: "offscreen",
               action: "INIT",
               config: {
-                supabaseUrl: state.supabaseUrl,
-                supabaseAnonKey: state.supabaseAnonKey
+                firebaseDbUrl: state.firebaseDbUrl,
+                firebaseApiKey: state.firebaseApiKey
               },
               session: state.session
             }).catch(() => {});
@@ -564,9 +503,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       case "WEB_COPY": {
-        // Envío directo e inmediato vía REST (~80-150 ms) sin esperar a offscreen
         const res = await sendTextDirect(message.text, Boolean(message.force));
-        // Asegurar en segundo plano que offscreen siga vivo para recibir desde Android
         ensureKeepAliveAlarm();
         hasOffscreenDocument().then((has) => {
           if (!has) initOffscreenWithSession();

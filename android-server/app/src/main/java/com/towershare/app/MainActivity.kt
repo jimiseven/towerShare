@@ -25,7 +25,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var sessionStore: CloudSessionStore
-    private lateinit var syncManager: SupabaseSyncManager
+    private lateinit var syncManager: FirebaseSyncManager
 
     private var pendingStartCloudAfterPermission = false
 
@@ -49,7 +49,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         sessionStore = CloudSessionStore(this)
-        syncManager = SupabaseSyncManager(this)
+        syncManager = FirebaseSyncManager(this)
 
         initModeSelection()
         setupListeners()
@@ -90,11 +90,11 @@ class MainActivity : AppCompatActivity() {
         binding.toggleMode.check(checkedId)
         applyModeVisibility(sessionStore.syncMode)
 
-        binding.etSupabaseUrl.setText(sessionStore.supabaseUrl)
-        binding.etSupabaseKey.setText(sessionStore.supabaseAnonKey)
+        binding.etSupabaseUrl.setText(sessionStore.firebaseDbUrl)
+        binding.etSupabaseKey.setText(sessionStore.firebaseApiKey)
         binding.etCloudUsername.setText(sessionStore.username)
 
-        if (!sessionStore.hasSupabaseConfig()) {
+        if (!sessionStore.hasCloudConfig()) {
             binding.layoutSupabaseConfig.visibility = View.VISIBLE
         }
 
@@ -232,7 +232,7 @@ class MainActivity : AppCompatActivity() {
 
         if (url.isEmpty() || key.isEmpty()) {
             binding.layoutSupabaseConfig.visibility = View.VISIBLE
-            Toast.makeText(this, "Ingresa la URL y Anon Key de Supabase.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Ingresa la URL de Firebase DB y Web API Key.", Toast.LENGTH_SHORT).show()
             return
         }
         if (user.isEmpty() || password.isEmpty()) {
@@ -453,14 +453,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateCloudUiState(running: Boolean, connected: Boolean, message: String) {
-        val loggedIn = sessionStore.hasSupabaseConfig() && sessionStore.hasSavedSession()
+        val loggedIn = sessionStore.hasCloudConfig() && sessionStore.hasSavedSession()
 
         if (!loggedIn) {
             binding.layoutCloudLogin.visibility = View.VISIBLE
             binding.layoutCloudControls.visibility = View.GONE
             binding.tvCloudStatus.text = "Sin sesión activa"
             binding.tvCloudStatus.setTextColor(ContextCompat.getColor(this, R.color.status_orange))
-            binding.tvCloudUser.text = "Configura tu proyecto Supabase e inicia sesión."
+            binding.tvCloudUser.text = "Configura tu proyecto Firebase e inicia sesión."
             return
         }
 
