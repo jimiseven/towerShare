@@ -22,12 +22,12 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Sincronización de Portapapeles (Bluetooth Offline / Nube ts)"
+            android:text="Portapapeles (BT Windows / BT Notas / Nube ts)"
             android:textSize="14sp"
             android:textColor="#666666"
             android:layout_marginBottom="14dp" />
 
-        <!-- Selector de Modo -->
+        <!-- Selector de 3 Modos por separado -->
         <com.google.android.material.button.MaterialButtonToggleGroup
             android:id="@+id/toggleMode"
             android:layout_width="match_parent"
@@ -37,12 +37,28 @@
             android:layout_marginBottom="16dp">
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnModeBluetooth"
+                android:id="@+id/btnModeBtWindows"
                 style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Bluetooth (Offline)" />
+                android:minHeight="52dp"
+                android:paddingHorizontal="6dp"
+                android:textSize="12sp"
+                android:maxLines="2"
+                android:text="BT Windows" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnModeBtChrome"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minHeight="52dp"
+                android:paddingHorizontal="6dp"
+                android:textSize="12sp"
+                android:maxLines="2"
+                android:text="BT Notas" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnModeCloud"
@@ -50,7 +66,11 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Nube (ts / Chrome)" />
+                android:minHeight="52dp"
+                android:paddingHorizontal="6dp"
+                android:textSize="12sp"
+                android:maxLines="2"
+                android:text="Nube ts" />
         </com.google.android.material.button.MaterialButtonToggleGroup>
 
         <!-- Tarjeta Modo Bluetooth -->
@@ -69,6 +89,7 @@
                 android:padding="16dp">
 
                 <TextView
+                    android:id="@+id/tvBluetoothModeTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Modo Bluetooth (App de Windows)"

@@ -20,7 +20,9 @@ class QuickSendTileService : TileService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
                 CloudSyncService.isRunning -> "Modo Nube"
-                BluetoothServerService.isRunning -> "Bluetooth"
+                BluetoothServerService.isRunning &&
+                    BluetoothServerService.activeBtMode == CloudSessionStore.MODE_BT_CHROME -> "BT Notas"
+                BluetoothServerService.isRunning -> "BT Windows"
                 else -> "Detenido"
             }
         }

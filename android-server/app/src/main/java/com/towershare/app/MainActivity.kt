@@ -82,10 +82,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initModeSelection() {
-        val checkedId = if (sessionStore.syncMode == CloudSessionStore.MODE_CLOUD) {
-            R.id.btnModeCloud
-        } else {
-            R.id.btnModeBluetooth
+        val checkedId = when (sessionStore.syncMode) {
+            CloudSessionStore.MODE_CLOUD -> R.id.btnModeCloud
+            CloudSessionStore.MODE_BT_CHROME -> R.id.btnModeBtChrome
+            else -> R.id.btnModeBtWindows
         }
         binding.toggleMode.check(checkedId)
         applyModeVisibility(sessionStore.syncMode)
@@ -111,19 +111,37 @@ class MainActivity : AppCompatActivity() {
         } else {
             binding.cardBluetooth.visibility = View.VISIBLE
             binding.cardCloud.visibility = View.GONE
+            binding.tvBluetoothModeTitle.text = if (mode == CloudSessionStore.MODE_BT_CHROME) {
+                "Bluetooth LE → Extensión Chrome (Notas BLE)"
+            } else {
+                "Bluetooth → App Windows (.NET)"
+            }
+            updateBluetoothUiState(
+                BluetoothServerService.isRunning,
+                BluetoothServerService.isConnected,
+                BluetoothServerService.connectedDeviceName
+            )
         }
     }
 
     private fun setupListeners() {
         binding.toggleMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
-            val newMode = if (checkedId == R.id.btnModeCloud) {
-                CloudSessionStore.MODE_CLOUD
-            } else {
-                CloudSessionStore.MODE_BLUETOOTH
+            val newMode = when (checkedId) {
+                R.id.btnModeCloud -> CloudSessionStore.MODE_CLOUD
+                R.id.btnModeBtChrome -> CloudSessionStore.MODE_BT_CHROME
+                else -> CloudSessionStore.MODE_BT_WINDOWS
             }
             sessionStore.syncMode = newMode
             applyModeVisibility(newMode)
+
+            // Si Bluetooth ya estaba activo en el otro perfil, cambiar el socket automáticamente
+            if (sessionStore.isBluetoothMode(newMode) &&
+                BluetoothServerService.isRunning &&
+                BluetoothServerService.activeBtMode != newMode
+            ) {
+                startBluetoothService()
+            }
         }
 
         // --- Modo Bluetooth ---
@@ -269,6 +287,9 @@ class MainActivity : AppCompatActivity() {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
                 permissionsToRequest.add(Manifest.permission.BLUETOOTH_SCAN)
             }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED) {
+                permissionsToRequest.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -300,8 +321,14 @@ class MainActivity : AppCompatActivity() {
         if (CloudSyncService.isRunning) {
             stopCloudService()
         }
+        val mode = if (sessionStore.isBluetoothMode(sessionStore.syncMode)) {
+            sessionStore.syncMode
+        } else {
+            CloudSessionStore.MODE_BT_WINDOWS
+        }
         val intent = Intent(this, BluetoothServerService::class.java).apply {
             action = BluetoothServerService.ACTION_START
+            putExtra(BluetoothServerService.EXTRA_BT_MODE, mode)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
@@ -392,20 +419,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateBluetoothUiState(running: Boolean, connected: Boolean, deviceName: String?) {
+        val isChromeMode = (if (running) BluetoothServerService.activeBtMode else sessionStore.syncMode) ==
+            CloudSessionStore.MODE_BT_CHROME
+
         if (!running) {
             binding.tvStatus.text = getString(R.string.status_server_stopped)
             binding.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_red))
-            binding.tvDevice.text = ""
+            binding.tvDevice.text = if (isChromeMode) {
+                "Modo BLE (GATT) listo para conectar directo desde 'Notas' en Chrome"
+            } else {
+                "Perfil dedicado listo para la app nativa de Windows (.NET)"
+            }
             binding.btnToggleService.text = getString(R.string.btn_start_service)
         } else if (connected) {
             binding.tvStatus.text = getString(R.string.status_connected, deviceName ?: "PC")
             binding.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_green))
-            binding.tvDevice.text = "Sincronizando en tiempo real con Windows"
+            binding.tvDevice.text = if (isChromeMode) {
+                "Sincronizando vía BLE GATT con Chrome (Notas)"
+            } else {
+                "Sincronizando en tiempo real con Windows (.NET)"
+            }
             binding.btnToggleService.text = getString(R.string.btn_stop_service)
         } else {
             binding.tvStatus.text = getString(R.string.status_server_running)
             binding.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_orange))
-            binding.tvDevice.text = "Esperando que presiones 'Conectar' en la app de Windows"
+            binding.tvDevice.text = if (isChromeMode) {
+                "Pulsa 'Conectar' en la pestaña 'Notas' de Chrome (BLE sin puertos COM)"
+            } else {
+                "Esperando que presiones 'Conectar' en la app de Windows"
+            }
             binding.btnToggleService.text = getString(R.string.btn_stop_service)
         }
     }

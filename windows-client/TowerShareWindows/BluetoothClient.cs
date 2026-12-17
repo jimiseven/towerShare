@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Devices.Bluetooth;
@@ -31,6 +32,7 @@ namespace TowerShareWindows
         private Stream? _readStream;
         private Stream? _writeStream;
         private CancellationTokenSource? _connectionCts;
+        private readonly SemaphoreSlim _sendLock = new(1, 1);
         private bool _isDisposed;
 
         public ConnectionState State { get; private set; } = ConnectionState.Disconnected;
@@ -40,9 +42,6 @@ namespace TowerShareWindows
         public event Action<string>? MessageReceived;
         public event Action<string>? LogMessage;
 
-        /// <summary>
-        /// Obtiene la lista de dispositivos Bluetooth emparejados con Windows.
-        /// </summary>
         public static async Task<List<BluetoothDeviceInfo>> GetPairedDevicesAsync()
         {
             var list = new List<BluetoothDeviceInfo>();
@@ -61,34 +60,87 @@ namespace TowerShareWindows
                 }
             }
 
-            return list;
+            // Ordenar poniendo primero posibles teléfonos antes que audífonos comunes
+            return list
+                .OrderBy(d => IsLikelyAudioDevice(d.Name) ? 1 : 0)
+                .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static bool IsLikelyAudioDevice(string name)
+        {
+            string lower = name.ToLowerInvariant();
+            return lower.Contains("buds") ||
+                   lower.Contains("airdots") ||
+                   lower.Contains("earbuds") ||
+                   lower.Contains("tws") ||
+                   lower.Contains("headset") ||
+                   lower.Contains("shb") ||
+                   lower.Contains("speaker") ||
+                   lower.Contains("wireless ebs");
         }
 
         /// <summary>
-        /// Conecta al dispositivo Bluetooth seleccionado buscando el servicio RFCOMM de TowerShare.
+        /// Busca automáticamente entre los dispositivos emparejados cuál tiene activo TowerShare RFCOMM.
+        /// Ideal al llevar el ejecutable portable a una computadora nueva.
         /// </summary>
+        public static async Task<BluetoothDeviceInfo?> FindCompatibleDeviceAsync(
+            IEnumerable<BluetoothDeviceInfo> candidates,
+            CancellationToken ct = default)
+        {
+            var serviceId = RfcommServiceId.FromUuid(Protocol.ServiceUuid);
+
+            foreach (var candidate in candidates)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    using var dev = await BluetoothDevice.FromIdAsync(candidate.Id).AsTask(ct);
+                    if (dev == null) continue;
+
+                    using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    probeCts.CancelAfter(TimeSpan.FromSeconds(4));
+
+                    var res = await dev.GetRfcommServicesForIdAsync(serviceId, BluetoothCacheMode.Uncached)
+                        .AsTask(probeCts.Token);
+                    if (res.Services.Count > 0)
+                    {
+                        return candidate;
+                    }
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // Timeout individual de este dispositivo, seguir con el siguiente
+                }
+                catch
+                {
+                }
+            }
+
+            return null;
+        }
+
         public async Task ConnectAsync(string deviceId, string deviceName)
         {
             Disconnect();
 
             SetState(ConnectionState.Connecting, deviceName);
-            Log($"Iniciando conexión con {deviceName}...");
+            Log($"Conectando a {deviceName}...");
 
-            _connectionCts = new CancellationTokenSource();
-            var ct = _connectionCts.Token;
+            var cts = new CancellationTokenSource();
+            _connectionCts = cts;
+            var ct = cts.Token;
 
             try
             {
                 using var bluetoothDevice = await BluetoothDevice.FromIdAsync(deviceId).AsTask(ct);
                 if (bluetoothDevice == null)
                 {
-                    throw new InvalidOperationException($"No se pudo acceder al dispositivo Bluetooth '{deviceName}'.");
+                    throw new InvalidOperationException($"No se pudo acceder a '{deviceName}'.");
                 }
 
-                Log("Buscando servicio RFCOMM de TowerShare en el celular...");
                 var serviceId = RfcommServiceId.FromUuid(Protocol.ServiceUuid);
 
-                // Consulta de servicios RFCOMM (primero Uncached, fallback Cached)
                 var rfcommResult = await bluetoothDevice.GetRfcommServicesForIdAsync(serviceId, BluetoothCacheMode.Uncached).AsTask(ct);
                 if (rfcommResult.Services.Count == 0)
                 {
@@ -98,28 +150,26 @@ namespace TowerShareWindows
                 if (rfcommResult.Services.Count == 0)
                 {
                     throw new InvalidOperationException(
-                        "No se encontró el servicio TowerShare en el teléfono.\n" +
-                        "Asegúrate de que la app de Android esté abierta y el servidor Bluetooth activo.");
+                        "No se encontró el servicio BT Windows en el celular.");
                 }
 
                 var service = rfcommResult.Services[0];
-                _socket = new StreamSocket();
+                var socket = new StreamSocket();
+                _socket = socket;
 
-                Log("Estableciendo socket Bluetooth...");
-                await _socket.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName).AsTask(ct);
+                await socket.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName).AsTask(ct);
 
-                _readStream = _socket.InputStream.AsStreamForRead();
-                _writeStream = _socket.OutputStream.AsStreamForWrite();
+                _readStream = socket.InputStream.AsStreamForRead();
+                _writeStream = socket.OutputStream.AsStreamForWrite();
 
                 SetState(ConnectionState.Connected, deviceName);
-                Log($"¡Conexión establecida con éxito con {deviceName}!");
+                Log($"Conectado por Bluetooth con {deviceName}.");
 
-                // Iniciar tarea de lectura en segundo plano
                 _ = Task.Run(() => ReadLoopAsync(ct), ct);
             }
             catch (Exception ex)
             {
-                Log($"Error al conectar: {ex.Message}");
+                Log($"Error Bluetooth: {ex.Message}");
                 Disconnect();
                 throw;
             }
@@ -134,57 +184,64 @@ namespace TowerShareWindows
                     string? message = await Protocol.ReadMessageAsync(_readStream, ct);
                     if (message == null)
                     {
-                        Log("El servidor remoto cerró la conexión.");
+                        Log("El teléfono cerró la conexión.");
                         break;
                     }
 
-                    Log($"[Recibido de Android] ({message.Length} caracteres)");
+                    Log($"[BT <- Celular] ({message.Length} chars)");
                     MessageReceived?.Invoke(message);
                 }
             }
             catch (OperationCanceledException)
             {
-                // Conexión terminada intencionalmente
             }
             catch (Exception ex)
             {
-                Log($"Error en la lectura del socket: {ex.Message}");
+                Log($"Enlace Bluetooth perdido: {ex.Message}");
             }
             finally
             {
-                Disconnect();
+                if (!ct.IsCancellationRequested)
+                {
+                    Disconnect();
+                }
             }
         }
 
-        /// <summary>
-        /// Envía texto al teléfono Android vía RFCOMM.
-        /// </summary>
         public async Task<bool> SendTextAsync(string text)
         {
             if (State != ConnectionState.Connected || _writeStream == null)
-            {
                 return false;
-            }
 
+            await _sendLock.WaitAsync();
             try
             {
-                await Protocol.SendMessageAsync(_writeStream, text);
-                Log($"[Enviado a Android] ({text.Length} caracteres)");
+                var stream = _writeStream;
+                if (State != ConnectionState.Connected || stream == null)
+                    return false;
+
+                using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                await Protocol.SendMessageAsync(stream, text, timeoutCts.Token);
+                Log($"[BT -> Celular] ({text.Length} chars)");
                 return true;
             }
             catch (Exception ex)
             {
-                Log($"Error al enviar texto a Android: {ex.Message}");
+                Log($"Error enviando por Bluetooth: {ex.Message}");
                 Disconnect();
                 return false;
+            }
+            finally
+            {
+                _sendLock.Release();
             }
         }
 
         public void Disconnect()
         {
-            _connectionCts?.Cancel();
-            _connectionCts?.Dispose();
-            _connectionCts = null;
+            var cts = Interlocked.Exchange(ref _connectionCts, null);
+            try { cts?.Cancel(); } catch { }
+            try { cts?.Dispose(); } catch { }
 
             try { _readStream?.Dispose(); } catch { }
             try { _writeStream?.Dispose(); } catch { }
@@ -194,7 +251,10 @@ namespace TowerShareWindows
             _writeStream = null;
             _socket = null;
 
-            SetState(ConnectionState.Disconnected, null);
+            if (State != ConnectionState.Disconnected || ConnectedDeviceName != null)
+            {
+                SetState(ConnectionState.Disconnected, null);
+            }
         }
 
         private void SetState(ConnectionState state, string? deviceName)
@@ -214,6 +274,7 @@ namespace TowerShareWindows
             if (!_isDisposed)
             {
                 Disconnect();
+                _sendLock.Dispose();
                 _isDisposed = true;
             }
             GC.SuppressFinalize(this);

@@ -1,6 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
-using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace TowerShareWindows
@@ -8,6 +8,7 @@ namespace TowerShareWindows
     public class ClipboardMonitor : NativeWindow, IDisposable
     {
         private const int WM_CLIPBOARDUPDATE = 0x031D;
+        private const int EchoGuardMs = 1500;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool AddClipboardFormatListener(IntPtr hwnd);
@@ -18,12 +19,14 @@ namespace TowerShareWindows
         public event Action<string>? ClipboardChanged;
 
         private string? _lastReceivedText;
+        private long _lastReceivedTickMs;
         private string? _lastSentText;
+        private long _lastSentTickMs;
+        private bool _isWritingRemote;
         private bool _isDisposed;
 
         public ClipboardMonitor()
         {
-            // Crea una ventana oculta para recibir mensajes de Windows
             CreateHandle(new CreateParams());
             AddClipboardFormatListener(Handle);
         }
@@ -32,73 +35,111 @@ namespace TowerShareWindows
         {
             if (m.Msg == WM_CLIPBOARDUPDATE)
             {
-                OnClipboardUpdated();
+                _ = HandleClipboardUpdatedAsync();
             }
             base.WndProc(ref m);
         }
 
-        private void OnClipboardUpdated()
+        private async Task<string?> TryReadClipboardTextAsync()
         {
-            // Intentar leer el portapapeles con reintentos rápidos (a veces está bloqueado por otra app)
-            string? currentText = null;
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 6; i++)
             {
+                if (_isDisposed) return null;
                 try
                 {
                     if (Clipboard.ContainsText())
                     {
-                        currentText = Clipboard.GetText();
-                        break;
+                        return Clipboard.GetText();
                     }
+                    return null;
                 }
                 catch (ExternalException)
                 {
-                    Thread.Sleep(50);
+                    // Portapapeles temporalmente bloqueado por otra app: espera sin bloquear el hilo UI
+                    await Task.Delay(12);
+                }
+                catch
+                {
+                    return null;
                 }
             }
+            return null;
+        }
 
-            if (string.IsNullOrEmpty(currentText))
+        private async Task HandleClipboardUpdatedAsync()
+        {
+            if (_isWritingRemote || _isDisposed)
                 return;
 
-            // PREVENCIÓN DE BUCLE (ECO):
-            // Si el texto en el portapapeles es el que acabamos de recibir por Bluetooth, se ignora.
-            if (currentText == _lastReceivedText)
+            string? currentText = await TryReadClipboardTextAsync();
+            if (string.IsNullOrEmpty(currentText) || _isWritingRemote)
+                return;
+
+            long now = Environment.TickCount64;
+
+            // Anti-eco con expiración breve (1.5s) para permitir reenvíos intencionales posteriores
+            if (currentText == _lastReceivedText && (now - _lastReceivedTickMs) < EchoGuardMs)
             {
                 return;
             }
 
-            // Si es igual al último enviado, tampoco lo reenviamos
-            if (currentText == _lastSentText)
+            if (currentText == _lastSentText && (now - _lastSentTickMs) < EchoGuardMs)
             {
                 return;
             }
 
             _lastSentText = currentText;
+            _lastSentTickMs = now;
             ClipboardChanged?.Invoke(currentText);
         }
 
         /// <summary>
-        /// Coloca un texto recibido de Android en el portapapeles local
-        /// registrándolo en _lastReceivedText para evitar reenviarlo.
+        /// Lee el portapapeles actual bajo demanda (atajo global / botón Enviar Ahora)
+        /// sin filtrar repeticiones recientes.
         /// </summary>
-        public void SetClipboardTextFromRemote(string text)
+        public async Task<string?> ForceReadClipboardAsync()
         {
-            if (string.IsNullOrEmpty(text))
+            string? currentText = await TryReadClipboardTextAsync();
+            if (string.IsNullOrWhiteSpace(currentText))
+                return null;
+
+            _lastSentText = currentText;
+            _lastSentTickMs = Environment.TickCount64;
+            return currentText;
+        }
+
+        /// <summary>
+        /// Escribe texto recibido desde Android evitando bucle eco.
+        /// </summary>
+        public async void SetClipboardTextFromRemote(string text)
+        {
+            if (string.IsNullOrEmpty(text) || _isDisposed)
                 return;
 
             _lastReceivedText = text;
+            _lastReceivedTickMs = Environment.TickCount64;
+            _isWritingRemote = true;
 
-            for (int i = 0; i < 5; i++)
+            try
             {
-                try
+                for (int i = 0; i < 6; i++)
                 {
-                    Clipboard.SetDataObject(text, true);
-                    break;
+                    if (_isDisposed) break;
+                    try
+                    {
+                        Clipboard.SetDataObject(text, true);
+                        break;
+                    }
+                    catch (ExternalException)
+                    {
+                        await Task.Delay(15);
+                    }
                 }
-                catch (ExternalException)
-                {
-                    Thread.Sleep(50);
-                }
+            }
+            finally
+            {
+                _lastReceivedTickMs = Environment.TickCount64;
+                _isWritingRemote = false;
             }
         }
 

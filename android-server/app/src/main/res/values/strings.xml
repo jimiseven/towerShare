@@ -3,8 +3,9 @@
     <string name="share_to_windows">Enviar a PC (TowerShare)</string>
 
     <string name="service_title">Servidor TowerShare Activo</string>
-    <string name="service_listening">Esperando conexión Bluetooth desde Windows…</string>
-    <string name="service_connected">Conectado a Windows (%s)</string>
+    <string name="service_listening">Esperando conexión Bluetooth desde App Windows…</string>
+    <string name="service_listening_chrome">BLE activo: esperando conexión desde \'Notas\' en Chrome…</string>
+    <string name="service_connected">Conectado a %s</string>
 
     <string name="status_server_running">Servidor activo: esperando conexión</string>
     <string name="status_server_stopped">Servidor detenido</string>
@@ -22,7 +23,8 @@
 
     <string name="perm_bt_needed">Se requieren permisos de Bluetooth para sincronizar.</string>
     <string name="toast_sent_to_windows">Enviado a Windows por Bluetooth</string>
-    <string name="toast_not_connected">TowerShare no está conectado a Windows</string>
+    <string name="toast_sent_to_chrome_bt">Enviado a Notas (Chrome) por Bluetooth</string>
+    <string name="toast_not_connected">TowerShare no está conectado por Bluetooth</string>
     <string name="toast_sent_to_cloud">Enviado a la Nube (ts)</string>
     <string name="toast_cloud_error">Error al enviar a Supabase</string>
     <string name="toast_cloud_no_session">Inicia sesión en Modo Nube dentro de TowerShare</string>

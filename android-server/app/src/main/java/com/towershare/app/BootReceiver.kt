@@ -36,6 +36,7 @@ class BootReceiver : BroadcastReceiver() {
             }
             val serviceIntent = Intent(context, BluetoothServerService::class.java).apply {
                 action = BluetoothServerService.ACTION_START
+                putExtra(BluetoothServerService.EXTRA_BT_MODE, store.syncMode)
             }
             startForegroundCompat(context, serviceIntent)
         }

@@ -26,6 +26,10 @@
   Incluye `TowerShare_Setup.exe`, un instalador autónomo que instala la aplicación de forma permanente en tu usuario, crea los accesos directos, permite iniciar con Windows y luego puedes borrar el instalador sin problemas.
 * **Modo Nube por Internet (`ts` Chrome Extension + Supabase):**  
   Además del modo Bluetooth offline en Windows, incluye la extensión de Chrome **`ts`** (Manifest V3) y soporte integrado en Android para sincronizar por internet en tiempo real (**Canal Dual `Broadcast RAM` + `UPSERT`**, ~35–90 ms) sin instalar ejecutables en Windows.
+* **Modo Portable Dual en `TowerShareWindows.exe` (Sin instalador):**  
+  Un único ejecutable autónomo con **dos motores integrados** (**Bluetooth WinRT Offline** con botón `Auto` para detectar el celular en cualquier PC nueva + **Nube Supabase** por WebSocket/REST), configuración portátil en `TowerShare.config.json` junto al `.exe`, interfaz oscura compacta, `Ctrl + Alt + T` (Modo Fantasma) y `Ctrl + Alt + C` (enviar portapapeles ahora).
+* **Extensión Bluetooth BLE `"Notas"` (`chrome-notas-bt/`):**  
+  Extensión separada en Chrome (Web Bluetooth BLE GATT sin puertos `COM`) con interfaz discreta tipo bloc de notas rápido, `Alt + V`, `Ctrl + Shift + 1`, reconexión con backoff acotado (`6` intentos) y emparejamiento directo con el modo **`BT Notas`** (`BleClipboardServer.kt`) de Android.
 
 ---
 
@@ -48,10 +52,13 @@
    * Copia normalmente con **`Ctrl + C`** (soporta texto web, `<input>`, `<textarea>`, `<iframe>` y botones web de *"Copiar"* vía `page-hook.js`).
    * Opcional: en `chrome://extensions/shortcuts` puedes usar `Ctrl + Shift + 1` en modo **Global**.
 
-### 3. Activar Modo Nube en Android
+### 3. Activar en Android (Selector de 3 Modos)
 1. Instala el archivo `TowerShare.apk` actualizado.
-2. En la parte superior selecciona **"Nube (ts / Chrome)"**.
-3. Configura tu **Supabase URL / Anon Key** e inicia sesión con el mismo usuario y contraseña.
+2. En la parte superior elige el modo separado que necesites:
+   * **`BT Windows`:** Bluetooth clásico RFCOMM para usar con `TowerShareWindows.exe` offline.
+   * **`BT Notas`:** Servidor BLE GATT (`BleClipboardServer.kt`) para conectar directo con la extensión Chrome `chrome-notas-bt/`.
+   * **`Nube ts`:** Supabase Realtime WebSockets para usar con `chrome-ts/` o el Modo Nube de `TowerShareWindows.exe`.
+3. *(En Modo Nube)* Configura tu **Supabase URL / Anon Key** e inicia sesión con el mismo usuario y contraseña.
 4. *(Opcional)* Activa **"Evitar ahorro de batería (Doze)"**, **"Iniciar servicio al encender el teléfono"** o el **Modo directo 0 ms** (con `adb shell appops set com.towershare.app WRITE_CLIPBOARD allow`).
 5. **Enviar desde Android a Windows en 1 toque:** Pulsa **`📤 Enviar Portapapeles`** en la notificación persistente, añade el Tile de Ajustes Rápidos **"Enviar a PC (ts)"** o usa el menú **Compartir**.
 
@@ -67,14 +74,14 @@ towerShare/
 ├── .gitignore
 ├── .gitattributes
 ├── README.md
-├── TowerShare.apk                          # APK Release compilado (Bluetooth + Modo Nube)
-├── TowerShareWindows.exe                   # Portable Windows (Bluetooth Offline)
+├── TowerShare.apk                          # APK Release compilado (BT Windows + BT Notas BLE + Modo Nube)
+├── TowerShareWindows.exe                   # Portable Windows single-file (Bluetooth WinRT + Nube Supabase)
 ├── TowerShare_Setup.exe                    # Instalador Windows Inno Setup (LZMA2)
 ├── supabase/
 │   └── schema.sql                          # Tablas clipboard_sync, keep_alive, RLS y Realtime
 ├── .github/workflows/
 │   └── supabase-keep-alive.yml             # Cron anti-pausa cada 3 días en Supabase
-├── chrome-ts/                              # Extensión Chrome MV3 ('ts')
+├── chrome-ts/                              # Extensión Chrome MV3 ('ts' - Modo Nube)
 │   ├── manifest.json
 │   ├── config.js                           # Configuración base y dominio @ts.local
 │   ├── page-hook.js                        # Hook MAIN world para botones web "Copiar"
@@ -83,20 +90,28 @@ towerShare/
 │   ├── offscreen.html / offscreen.js       # WebSocket Realtime, Keep-Alive port y chequeo zombie
 │   ├── popup.html / popup.js               # UI oscura discreta (Login + botones azul/rojo)
 │   └── lib/supabase.min.js                 # SDK Supabase JS local (sin CDNs)
+├── chrome-notas-bt/                        # Extensión Chrome MV3 ('Notas' - Web Bluetooth BLE GATT)
+│   ├── manifest.json                       # Permisos MV3 bajo demanda (0% scripts permanentes en webs) y Alt+V / Ctrl+Shift+1
+│   ├── background.js                       # Pestaña pineada, captura bajo demanda Alt+V, alarma y cierre idle de offscreen
+│   ├── notas.html / bluetooth.js           # Bloc de notas discreto, BLE GATT O(N), sin keepAlive y backoff acotado
+│   └── offscreen.html / offscreen.js       # Lectura/escritura silenciosa del portapapeles de Windows
 ├── windows-client/                         # Cliente Windows en C# (.NET 8 + WinRT)
 │   ├── TowerShareWindows.sln
 │   └── TowerShareWindows/
 │       ├── TowerShareWindows.csproj
 │       ├── Program.cs
-│       ├── MainForm.cs / MainForm.Designer.cs
-│       ├── GlobalHotkeyListener.cs         # Atajo global NativeWindow (Ctrl+Alt+T)
-│       ├── BluetoothClient.cs
-│       ├── ClipboardMonitor.cs
+│       ├── MainForm.cs / MainForm.Designer.cs # UI oscura dual Bluetooth/Nube + Modo Fantasma
+│       ├── PortableSettings.cs             # Persistencia JSON portable (TowerShare.config.json)
+│       ├── GlobalHotkeyListener.cs         # Atajos globales (Ctrl+Alt+T y Ctrl+Alt+C)
+│       ├── BluetoothClient.cs              # Cliente WinRT RFCOMM + Auto-detección de celular
+│       ├── SupabaseCloudClient.cs          # Cliente Supabase WebSocket/REST puro .NET 8
+│       ├── ClipboardMonitor.cs             # Monitor asíncrono no bloqueante con anti-eco 1.5s
 │       └── Protocol.cs
 └── android-server/                         # Servidor Android en Kotlin (API 26 a 34+)
     └── app/src/main/java/com/towershare/app/
-        ├── MainActivity.kt                 # Selector Bluetooth / Nube y configuración
-        ├── BluetoothServerService.kt       # Foreground Service Bluetooth RFCOMM
+        ├── MainActivity.kt                 # Selector 3 modos (BT Windows / BT Notas / Nube ts)
+        ├── BluetoothServerService.kt       # Foreground Service Bluetooth (RFCOMM clásico + BLE GATT)
+        ├── BleClipboardServer.kt           # Peripheral BLE GATT + Advertiser adaptativo para Notas
         ├── CloudSyncService.kt             # Foreground Service Nube (Watchdog, WifiLock, handoff)
         ├── SupabaseSyncManager.kt          # Auth JWT + Broadcast RAM + Postgres backup
         ├── CloudSessionStore.kt            # EncryptedSharedPreferences + ajustes

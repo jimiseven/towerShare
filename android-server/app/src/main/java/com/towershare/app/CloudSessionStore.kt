@@ -16,7 +16,9 @@ import kotlinx.serialization.json.Json
 class CloudSessionStore(context: Context) : SessionManager {
 
     companion object {
-        const val MODE_BLUETOOTH = "bluetooth"
+        const val MODE_BT_WINDOWS = "bt_windows"
+        const val MODE_BT_CHROME = "bt_chrome"
+        const val MODE_BLUETOOTH = MODE_BT_WINDOWS
         const val MODE_CLOUD = "cloud"
 
         const val INTERNAL_EMAIL_DOMAIN = "ts.local"
@@ -63,8 +65,14 @@ class CloudSessionStore(context: Context) : SessionManager {
     }
 
     var syncMode: String
-        get() = prefs.getString(KEY_SYNC_MODE, MODE_BLUETOOTH) ?: MODE_BLUETOOTH
+        get() {
+            val raw = prefs.getString(KEY_SYNC_MODE, MODE_BT_WINDOWS) ?: MODE_BT_WINDOWS
+            return if (raw == "bluetooth") MODE_BT_WINDOWS else raw
+        }
         set(value) = prefs.edit().putString(KEY_SYNC_MODE, value).apply()
+
+    fun isBluetoothMode(mode: String = syncMode): Boolean =
+        mode == MODE_BT_WINDOWS || mode == MODE_BT_CHROME
 
     var supabaseUrl: String
         get() = prefs.getString(KEY_SUPABASE_URL, "")?.trim()?.trimEnd('/') ?: ""

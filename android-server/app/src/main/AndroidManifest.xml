@@ -9,6 +9,7 @@
     <!-- Permisos Bluetooth modernos para Android 12+ (API 31+) -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
 
     <!-- Permisos de Red y Nube (Modo Supabase / ts) -->
     <uses-permission android:name="android.permission.INTERNET" />

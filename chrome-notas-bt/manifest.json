@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Notas",
+  "short_name": "Notas",
+  "version": "3.0.0",
+  "description": "Notas rápidas y bloc personal.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "clipboardRead",
+    "clipboardWrite",
+    "offscreen",
+    "storage",
+    "tabs",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Notas",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "commands": {
+    "send-selection-alt-v": {
+      "suggested_key": {
+        "default": "Alt+V"
+      },
+      "description": "Enviar texto seleccionado (o portapapeles)"
+    },
+    "send-windows-clipboard": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+1"
+      },
+      "description": "Enviar portapapeles global de Windows",
+      "global": true
+    }
+  }
+}

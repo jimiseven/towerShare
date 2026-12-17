@@ -24,7 +24,12 @@ object ClipboardSender {
         } else {
             val sent = BluetoothServerService.sendText(text)
             if (sent) {
-                Toast.makeText(appContext, appContext.getString(R.string.toast_sent_to_windows), Toast.LENGTH_SHORT).show()
+                val toastRes = if (BluetoothServerService.activeBtMode == CloudSessionStore.MODE_BT_CHROME) {
+                    R.string.toast_sent_to_chrome_bt
+                } else {
+                    R.string.toast_sent_to_windows
+                }
+                Toast.makeText(appContext, appContext.getString(toastRes), Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(appContext, appContext.getString(R.string.toast_not_connected), Toast.LENGTH_LONG).show()
             }

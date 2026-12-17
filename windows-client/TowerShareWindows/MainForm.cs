@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -9,17 +11,21 @@ namespace TowerShareWindows
     public partial class MainForm : Form
     {
         private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string AppSettingsRegistryKey = @"Software\TowerShare";
         private const string AppRegistryName = "TowerShare";
 
         private readonly BluetoothClient _btClient = new();
+        private readonly SupabaseCloudClient _cloudClient = new();
+        private readonly System.Windows.Forms.Timer _reconnectTimer = new();
+        private readonly bool _startMinimized;
+
+        private PortableSettingsData _settings = new();
         private ClipboardMonitor? _clipboardMonitor;
         private GlobalHotkeyListener? _hotkeyListener;
-        private readonly System.Windows.Forms.Timer _reconnectTimer = new();
-        private bool _isExiting = false;
-        private string? _lastConnectedDeviceId;
-        private string? _lastConnectedDeviceName;
-        private readonly bool _startMinimized = false;
+        private bool _isExiting;
+        private bool _isLoadingSettings;
+        private bool _logExpanded;
+        private int _reconnectIntervalMs = 1500;
+        private List<BluetoothDeviceInfo> _pairedDevices = new();
 
         public MainForm(bool startMinimized = false)
         {
@@ -38,7 +44,7 @@ namespace TowerShareWindows
                 Icon = SystemIcons.Application;
             }
 
-            _reconnectTimer.Interval = 10000;
+            _reconnectTimer.Interval = _reconnectIntervalMs;
             _reconnectTimer.Tick += ReconnectTimer_Tick;
 
             if (_startMinimized)
@@ -50,37 +56,35 @@ namespace TowerShareWindows
 
         protected override void WndProc(ref Message m)
         {
-            // Mensaje nativo de Windows para reabrir la interfaz gráfica cuando corre en Modo Fantasma
             if (Program.ShowUiMessage != 0 && m.Msg == Program.ShowUiMessage)
             {
                 RestoreWindow();
             }
-
             base.WndProc(ref m);
         }
 
         private async void MainForm_Load(object sender, EventArgs e)
         {
-            LoadPersistentSettings();
+            LoadAllSettings();
 
-            // Inicializar listener de atajo global en ventana Win32 persistente
             _hotkeyListener = new GlobalHotkeyListener();
             _hotkeyListener.HotkeyPressed += ToggleWindowVisibility;
-            if (_hotkeyListener.IsRegisteredPrimary || _hotkeyListener.IsRegisteredSecondary)
-            {
-                AppendLog("Atajo global activado: Ctrl + Alt + T (o Ctrl + Alt + Shift + T)");
-            }
-            else
-            {
-                AppendLog("Aviso: No se pudo registrar el atajo global (bloqueado por otra aplicación).");
-            }
+            _hotkeyListener.ForceSendPressed += ForceSendCurrentClipboard;
 
             _clipboardMonitor = new ClipboardMonitor();
             _clipboardMonitor.ClipboardChanged += OnLocalClipboardChanged;
 
-            _btClient.StateChanged += OnBluetoothStateChanged;
-            _btClient.MessageReceived += OnBluetoothMessageReceived;
+            _btClient.StateChanged += (state, detail) => OnTransportStateChanged("bluetooth", state, detail);
+            _btClient.MessageReceived += OnRemoteMessageReceived;
             _btClient.LogMessage += AppendLog;
+
+            _cloudClient.StateChanged += (state, detail) => OnTransportStateChanged("cloud", state, detail);
+            _cloudClient.MessageReceived += OnRemoteMessageReceived;
+            _cloudClient.SessionUpdated += OnCloudSessionUpdated;
+            _cloudClient.LogMessage += AppendLog;
+
+            SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
+            SystemEvents.SessionSwitch += OnSystemSessionSwitch;
 
             if (_startMinimized)
             {
@@ -88,14 +92,7 @@ namespace TowerShareWindows
                 {
                     Hide();
                     ShowInTaskbar = false;
-                    if (chkStealthMode.Checked)
-                    {
-                        notifyIcon.Visible = false; // Modo Fantasma: Cero presencia en la bandeja ni en la flecha ^
-                    }
-                    else
-                    {
-                        notifyIcon.Visible = true;
-                    }
+                    notifyIcon.Visible = !chkStealthMode.Checked;
                 }));
             }
             else
@@ -103,15 +100,546 @@ namespace TowerShareWindows
                 notifyIcon.Visible = true;
             }
 
-            await LoadPairedDevicesAsync();
+            ApplyActiveModeLayout();
 
-            // Auto-conectar al dispositivo guardado si existe
-            if (!string.IsNullOrEmpty(_lastConnectedDeviceId))
+            if (_settings.Mode == "cloud")
             {
-                AppendLog($"Auto-conectando al dispositivo guardado: {_lastConnectedDeviceName}...");
-                _ = ConnectToDeviceAsync(_lastConnectedDeviceId, _lastConnectedDeviceName ?? "Android");
+                await TryAutoConnectCloudAsync();
+            }
+            else
+            {
+                await LoadPairedDevicesAsync();
+                if (!string.IsNullOrEmpty(_settings.LastDeviceId))
+                {
+                    _ = ConnectBluetoothDeviceAsync(_settings.LastDeviceId, _settings.LastDeviceName ?? "Android");
+                }
             }
         }
+
+        private void LoadAllSettings()
+        {
+            _isLoadingSettings = true;
+            try
+            {
+                _settings = PortableSettings.Load();
+                chkAutoReconnect.Checked = _settings.AutoReconnect;
+                chkStartMinimized.Checked = _settings.StartMinimized;
+                chkStealthMode.Checked = _settings.StealthMode;
+
+                txtSupabaseUrl.Text = _settings.SupabaseUrl;
+                txtSupabaseKey.Text = _settings.SupabaseAnonKey;
+                txtCloudUser.Text = _settings.CloudUsername;
+
+                if (string.IsNullOrEmpty(_settings.SupabaseUrl) || string.IsNullOrEmpty(_settings.SupabaseAnonKey))
+                {
+                    pnlCloudCfg.Visible = true;
+                }
+
+                using var runKey = Registry.CurrentUser.OpenSubKey(RunRegistryKey, false);
+                chkStartWithWindows.Checked = runKey?.GetValue(AppRegistryName) != null;
+
+                _cloudClient.Configure(
+                    _settings.SupabaseUrl,
+                    _settings.SupabaseAnonKey,
+                    string.IsNullOrEmpty(_settings.AccessToken)
+                        ? null
+                        : new CloudAuthSession
+                        {
+                            AccessToken = _settings.AccessToken,
+                            RefreshToken = _settings.RefreshToken,
+                            UserId = _settings.UserId,
+                            ExpiresAtUnix = _settings.TokenExpiresAtUnix
+                        }
+                );
+            }
+            finally
+            {
+                _isLoadingSettings = false;
+            }
+        }
+
+        private void SaveAllSettings()
+        {
+            if (_isLoadingSettings) return;
+            _settings.AutoReconnect = chkAutoReconnect.Checked;
+            _settings.StartMinimized = chkStartMinimized.Checked;
+            _settings.StealthMode = chkStealthMode.Checked;
+            PortableSettings.Save(_settings);
+        }
+
+        private void ApplyActiveModeLayout()
+        {
+            bool isCloud = _settings.Mode == "cloud";
+
+            btnModeBluetooth.BackColor = isCloud ? Color.FromArgb(27, 31, 39) : Color.FromArgb(37, 99, 235);
+            btnModeBluetooth.ForeColor = isCloud ? Color.FromArgb(148, 163, 184) : Color.White;
+            btnModeBluetooth.FlatAppearance.BorderColor = isCloud ? Color.FromArgb(55, 65, 81) : Color.FromArgb(37, 99, 235);
+
+            btnModeCloud.BackColor = isCloud ? Color.FromArgb(37, 99, 235) : Color.FromArgb(27, 31, 39);
+            btnModeCloud.ForeColor = isCloud ? Color.White : Color.FromArgb(148, 163, 184);
+            btnModeCloud.FlatAppearance.BorderColor = isCloud ? Color.FromArgb(37, 99, 235) : Color.FromArgb(55, 65, 81);
+
+            pnlBluetooth.Visible = !isCloud;
+            pnlCloud.Visible = isCloud;
+
+            int topAfterPanel = isCloud ? 248 : 198;
+            pnlOptions.Location = new Point(14, topAfterPanel);
+            pnlLog.Location = new Point(14, topAfterPanel + pnlOptions.Height + 8);
+            UpdateFormHeight();
+
+            var activeState = isCloud ? _cloudClient.State : _btClient.State;
+            string? detail = isCloud ? "Supabase" : _btClient.ConnectedDeviceName;
+            RenderConnectionState(activeState, detail);
+        }
+
+        private void UpdateFormHeight()
+        {
+            int contentBottom = _logExpanded
+                ? pnlLog.Bottom + 14
+                : pnlOptions.Bottom + 14;
+            ClientSize = new Size(452, contentBottom);
+        }
+
+        private void BtnModeBluetooth_Click(object? sender, EventArgs e)
+        {
+            if (_settings.Mode == "bluetooth") return;
+            _reconnectTimer.Stop();
+            _cloudClient.Disconnect();
+            _settings.Mode = "bluetooth";
+            SaveAllSettings();
+            ApplyActiveModeLayout();
+            _ = LoadPairedDevicesAsync();
+        }
+
+        private void BtnModeCloud_Click(object? sender, EventArgs e)
+        {
+            if (_settings.Mode == "cloud") return;
+            _reconnectTimer.Stop();
+            _btClient.Disconnect();
+            _settings.Mode = "cloud";
+            SaveAllSettings();
+            ApplyActiveModeLayout();
+            _ = TryAutoConnectCloudAsync();
+        }
+
+        // -------------------- Bluetooth Mode --------------------
+
+        private async Task LoadPairedDevicesAsync()
+        {
+            cmbDevices.Items.Clear();
+            try
+            {
+                _pairedDevices = await BluetoothClient.GetPairedDevicesAsync();
+                int selectedIndex = -1;
+                for (int i = 0; i < _pairedDevices.Count; i++)
+                {
+                    cmbDevices.Items.Add(_pairedDevices[i]);
+                    if (!string.IsNullOrEmpty(_settings.LastDeviceId) && _pairedDevices[i].Id == _settings.LastDeviceId)
+                    {
+                        selectedIndex = i;
+                    }
+                }
+                if (selectedIndex >= 0) cmbDevices.SelectedIndex = selectedIndex;
+                else if (cmbDevices.Items.Count > 0) cmbDevices.SelectedIndex = 0;
+
+                AppendLog($"Dispositivos vinculados encontrados: {_pairedDevices.Count}");
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"Error buscando dispositivos: {ex.Message}");
+            }
+        }
+
+        private async void BtnRefresh_Click(object? sender, EventArgs e)
+        {
+            await LoadPairedDevicesAsync();
+        }
+
+        private async void BtnAutoDetect_Click(object? sender, EventArgs e)
+        {
+            if (_btClient.State != ConnectionState.Disconnected)
+            {
+                _btClient.Disconnect();
+            }
+
+            btnAutoDetect.Enabled = false;
+            btnConnect.Enabled = false;
+            btnRefresh.Enabled = false;
+            RenderConnectionState(ConnectionState.Connecting, "buscando celular");
+            AppendLog("Escaneando dispositivos emparejados buscando TowerShare...");
+
+            try
+            {
+                if (_pairedDevices.Count == 0)
+                {
+                    await LoadPairedDevicesAsync();
+                }
+
+                var found = await BluetoothClient.FindCompatibleDeviceAsync(_pairedDevices);
+                if (found == null)
+                {
+                    AppendLog("No se detectó TowerShare activo. Enciende 'BT Windows' en el celular.");
+                    RenderConnectionState(ConnectionState.Disconnected, null);
+                    return;
+                }
+
+                for (int i = 0; i < cmbDevices.Items.Count; i++)
+                {
+                    if (cmbDevices.Items[i] is BluetoothDeviceInfo item && item.Id == found.Id)
+                    {
+                        cmbDevices.SelectedIndex = i;
+                        break;
+                    }
+                }
+
+                _settings.LastDeviceId = found.Id;
+                _settings.LastDeviceName = found.Name;
+                SaveAllSettings();
+
+                await ConnectBluetoothDeviceAsync(found.Id, found.Name);
+            }
+            finally
+            {
+                btnAutoDetect.Enabled = true;
+                btnConnect.Enabled = true;
+                btnRefresh.Enabled = _btClient.State == ConnectionState.Disconnected;
+            }
+        }
+
+        private async void BtnConnect_Click(object? sender, EventArgs e)
+        {
+            if (_btClient.State != ConnectionState.Disconnected)
+            {
+                _reconnectTimer.Stop();
+                _btClient.Disconnect();
+                return;
+            }
+
+            if (cmbDevices.SelectedItem is not BluetoothDeviceInfo selected)
+            {
+                MessageBox.Show("Selecciona tu teléfono o pulsa 'Auto'.", "TowerShare", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            _settings.LastDeviceId = selected.Id;
+            _settings.LastDeviceName = selected.Name;
+            SaveAllSettings();
+
+            await ConnectBluetoothDeviceAsync(selected.Id, selected.Name);
+        }
+
+        private async Task ConnectBluetoothDeviceAsync(string deviceId, string deviceName)
+        {
+            btnConnect.Enabled = false;
+            btnRefresh.Enabled = false;
+            btnAutoDetect.Enabled = false;
+            cmbDevices.Enabled = false;
+            try
+            {
+                await _btClient.ConnectAsync(deviceId, deviceName);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                btnConnect.Enabled = true;
+                btnRefresh.Enabled = _btClient.State == ConnectionState.Disconnected;
+                btnAutoDetect.Enabled = true;
+                cmbDevices.Enabled = _btClient.State == ConnectionState.Disconnected;
+            }
+        }
+
+        // -------------------- Cloud (Supabase) Mode --------------------
+
+        private void BtnToggleCloudCfg_Click(object? sender, EventArgs e)
+        {
+            pnlCloudCfg.Visible = !pnlCloudCfg.Visible;
+        }
+
+        private async Task TryAutoConnectCloudAsync()
+        {
+            if (string.IsNullOrEmpty(_settings.SupabaseUrl) ||
+                string.IsNullOrEmpty(_settings.SupabaseAnonKey) ||
+                string.IsNullOrEmpty(_settings.AccessToken))
+            {
+                RenderConnectionState(ConnectionState.Disconnected, null);
+                return;
+            }
+
+            try
+            {
+                await _cloudClient.ConnectAsync();
+            }
+            catch
+            {
+            }
+        }
+
+        private async void BtnCloudConnect_Click(object? sender, EventArgs e)
+        {
+            if (_cloudClient.State != ConnectionState.Disconnected)
+            {
+                _reconnectTimer.Stop();
+                _cloudClient.Disconnect();
+                return;
+            }
+
+            string url = txtSupabaseUrl.Text.Trim().TrimEnd('/');
+            string key = txtSupabaseKey.Text.Trim();
+            string user = txtCloudUser.Text.Trim();
+            string pass = txtCloudPass.Text;
+
+            if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(key))
+            {
+                pnlCloudCfg.Visible = true;
+                MessageBox.Show("Completa Supabase URL y Anon Key en ⚙ Config.", "TowerShare Nube", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            btnCloudConnect.Enabled = false;
+            try
+            {
+                bool hasSession = !string.IsNullOrEmpty(_settings.AccessToken) &&
+                                  _settings.SupabaseUrl == url &&
+                                  (string.IsNullOrEmpty(pass) && _settings.CloudUsername == user);
+
+                if (!hasSession)
+                {
+                    if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass))
+                    {
+                        MessageBox.Show("Ingresa usuario y contraseña.", "TowerShare Nube", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+
+                    _settings.SupabaseUrl = url;
+                    _settings.SupabaseAnonKey = key;
+                    _settings.CloudUsername = user;
+                    await _cloudClient.LoginAsync(url, key, user, pass);
+                    txtCloudPass.Clear();
+                    pnlCloudCfg.Visible = false;
+                }
+                else
+                {
+                    _cloudClient.Configure(url, key, _cloudClient.Session);
+                }
+
+                await _cloudClient.ConnectAsync();
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"Error Nube: {ex.Message}");
+                MessageBox.Show(ex.Message, "Error Supabase", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                btnCloudConnect.Enabled = true;
+            }
+        }
+
+        private void BtnCloudLogout_Click(object? sender, EventArgs e)
+        {
+            _reconnectTimer.Stop();
+            _cloudClient.Disconnect();
+            _settings.AccessToken = string.Empty;
+            _settings.RefreshToken = string.Empty;
+            _settings.UserId = string.Empty;
+            _settings.TokenExpiresAtUnix = 0;
+            SaveAllSettings();
+            AppendLog("Sesión Nube cerrada.");
+            RenderConnectionState(ConnectionState.Disconnected, null);
+        }
+
+        private void OnCloudSessionUpdated(CloudAuthSession session)
+        {
+            if (InvokeRequired)
+            {
+                Invoke(new Action(() => OnCloudSessionUpdated(session)));
+                return;
+            }
+            _settings.AccessToken = session.AccessToken;
+            _settings.RefreshToken = session.RefreshToken;
+            _settings.UserId = session.UserId;
+            _settings.TokenExpiresAtUnix = session.ExpiresAtUnix;
+            SaveAllSettings();
+        }
+
+        // -------------------- Clipboard Dispatch & State --------------------
+
+        private async void OnLocalClipboardChanged(string newText)
+        {
+            if (_settings.Mode == "cloud")
+            {
+                if (_cloudClient.State == ConnectionState.Connected)
+                {
+                    await _cloudClient.SendClipboardAsync(newText);
+                }
+            }
+            else if (_btClient.State == ConnectionState.Connected)
+            {
+                await _btClient.SendTextAsync(newText);
+            }
+        }
+
+        private async void ForceSendCurrentClipboard()
+        {
+            if (InvokeRequired)
+            {
+                Invoke(new Action(ForceSendCurrentClipboard));
+                return;
+            }
+            if (_clipboardMonitor == null) return;
+
+            string? text = await _clipboardMonitor.ForceReadClipboardAsync();
+            if (string.IsNullOrEmpty(text)) return;
+
+            if (_settings.Mode == "cloud")
+            {
+                await _cloudClient.SendClipboardAsync(text);
+            }
+            else
+            {
+                await _btClient.SendTextAsync(text);
+            }
+        }
+
+        private void OnRemoteMessageReceived(string receivedText)
+        {
+            if (InvokeRequired)
+            {
+                Invoke(new Action(() => OnRemoteMessageReceived(receivedText)));
+                return;
+            }
+            _clipboardMonitor?.SetClipboardTextFromRemote(receivedText);
+        }
+
+        private void OnTransportStateChanged(string sourceMode, ConnectionState state, string? detail)
+        {
+            if (InvokeRequired)
+            {
+                Invoke(new Action(() => OnTransportStateChanged(sourceMode, state, detail)));
+                return;
+            }
+            if (_settings.Mode != sourceMode) return;
+
+            RenderConnectionState(state, detail);
+
+            if (state == ConnectionState.Connected)
+            {
+                _reconnectTimer.Stop();
+                _reconnectIntervalMs = 1500;
+            }
+            else if (state == ConnectionState.Disconnected && !_isExiting && chkAutoReconnect.Checked)
+            {
+                bool canReconnect = _settings.Mode == "cloud"
+                    ? !string.IsNullOrEmpty(_settings.AccessToken)
+                    : !string.IsNullOrEmpty(_settings.LastDeviceId);
+
+                if (canReconnect)
+                {
+                    _reconnectTimer.Interval = _reconnectIntervalMs;
+                    _reconnectTimer.Start();
+                }
+            }
+        }
+
+        private void RenderConnectionState(ConnectionState state, string? detail)
+        {
+            switch (state)
+            {
+                case ConnectionState.Connected:
+                    lblStatusDot.ForeColor = Color.FromArgb(34, 197, 94);
+                    lblStatus.Text = $"Conectado ({detail ?? "OK"})";
+                    notifyIcon.Text = $"TowerShare: Conectado ({detail})";
+                    btnConnect.Text = "Desconectar";
+                    btnConnect.BackColor = Color.FromArgb(127, 29, 29);
+                    btnCloudConnect.Text = "Desconectar Nube";
+                    btnCloudConnect.BackColor = Color.FromArgb(127, 29, 29);
+                    break;
+
+                case ConnectionState.Connecting:
+                    lblStatusDot.ForeColor = Color.FromArgb(245, 158, 11);
+                    lblStatus.Text = $"Conectando ({detail ?? "..."})";
+                    notifyIcon.Text = "TowerShare: Conectando...";
+                    btnConnect.Text = "Cancelar";
+                    btnCloudConnect.Text = "Conectando...";
+                    break;
+
+                default:
+                    lblStatusDot.ForeColor = Color.FromArgb(239, 68, 68);
+                    lblStatus.Text = "Desconectado";
+                    notifyIcon.Text = "TowerShare (Desconectado)";
+                    btnConnect.Text = "Conectar";
+                    btnConnect.BackColor = Color.FromArgb(37, 99, 235);
+                    btnCloudConnect.Text = "Conectar Nube";
+                    btnCloudConnect.BackColor = Color.FromArgb(37, 99, 235);
+                    btnRefresh.Enabled = true;
+                    cmbDevices.Enabled = true;
+                    break;
+            }
+        }
+
+        private async void ReconnectTimer_Tick(object? sender, EventArgs e)
+        {
+            _reconnectTimer.Stop();
+            if (_isExiting || !chkAutoReconnect.Checked) return;
+
+            _reconnectIntervalMs = Math.Min(_reconnectIntervalMs + 1500, 8000);
+
+            if (_settings.Mode == "cloud")
+            {
+                if (_cloudClient.State == ConnectionState.Disconnected && !string.IsNullOrEmpty(_settings.AccessToken))
+                {
+                    AppendLog("Reconectando Nube...");
+                    await TryAutoConnectCloudAsync();
+                }
+            }
+            else
+            {
+                if (_btClient.State == ConnectionState.Disconnected && !string.IsNullOrEmpty(_settings.LastDeviceId))
+                {
+                    AppendLog("Reconectando Bluetooth...");
+                    await ConnectBluetoothDeviceAsync(_settings.LastDeviceId, _settings.LastDeviceName ?? "Android");
+                }
+            }
+        }
+
+        // -------------------- Recuperación al desbloquear / despertar Windows --------------------
+
+        private void OnSystemSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionUnlock && !_isExiting)
+            {
+                BeginInvoke(new Action(() => TriggerImmediateReconnect("Desbloqueo de Windows")));
+            }
+        }
+
+        private void OnSystemPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume && !_isExiting)
+            {
+                BeginInvoke(new Action(() => TriggerImmediateReconnect("Reanudación de sistema")));
+            }
+        }
+
+        private async void TriggerImmediateReconnect(string reason)
+        {
+            if (!chkAutoReconnect.Checked) return;
+            _reconnectIntervalMs = 1500;
+
+            if (_settings.Mode == "cloud" && _cloudClient.State == ConnectionState.Disconnected && !string.IsNullOrEmpty(_settings.AccessToken))
+            {
+                AppendLog($"Reconexión ({reason})...");
+                await TryAutoConnectCloudAsync();
+            }
+            else if (_settings.Mode == "bluetooth" && _btClient.State == ConnectionState.Disconnected && !string.IsNullOrEmpty(_settings.LastDeviceId))
+            {
+                AppendLog($"Reconexión ({reason})...");
+                await ConnectBluetoothDeviceAsync(_settings.LastDeviceId, _settings.LastDeviceName ?? "Android");
+            }
+        }
+
+        // -------------------- Stealth / Log / Lifecycle --------------------
 
         private void ToggleWindowVisibility()
         {
@@ -125,337 +653,12 @@ namespace TowerShareWindows
             {
                 Hide();
                 ShowInTaskbar = false;
-                if (chkStealthMode.Checked)
-                {
-                    notifyIcon.Visible = false;
-                }
+                notifyIcon.Visible = !chkStealthMode.Checked;
             }
             else
             {
                 RestoreWindow();
             }
-        }
-
-        private void LoadPersistentSettings()
-        {
-            try
-            {
-                // Estado de arranque con Windows
-                using (var runKey = Registry.CurrentUser.OpenSubKey(RunRegistryKey, false))
-                {
-                    chkStartWithWindows.Checked = runKey?.GetValue(AppRegistryName) != null;
-                }
-
-                // Ajustes propios de TowerShare
-                using var key = Registry.CurrentUser.CreateSubKey(AppSettingsRegistryKey);
-                if (key != null)
-                {
-                    _lastConnectedDeviceId = key.GetValue("LastDeviceId") as string;
-                    _lastConnectedDeviceName = key.GetValue("LastDeviceName") as string;
-                    chkStealthMode.Checked = Convert.ToInt32(key.GetValue("StealthMode", 1)) == 1;
-                    chkAutoReconnect.Checked = Convert.ToInt32(key.GetValue("AutoReconnect", 1)) == 1;
-                }
-            }
-            catch (Exception ex)
-            {
-                AppendLog($"Error al leer configuración: {ex.Message}");
-            }
-        }
-
-        private void SavePersistentSettings()
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(AppSettingsRegistryKey);
-                if (key != null)
-                {
-                    if (!string.IsNullOrEmpty(_lastConnectedDeviceId))
-                    {
-                        key.SetValue("LastDeviceId", _lastConnectedDeviceId);
-                    }
-                    if (!string.IsNullOrEmpty(_lastConnectedDeviceName))
-                    {
-                        key.SetValue("LastDeviceName", _lastConnectedDeviceName);
-                    }
-                    key.SetValue("StealthMode", chkStealthMode.Checked ? 1 : 0);
-                    key.SetValue("AutoReconnect", chkAutoReconnect.Checked ? 1 : 0);
-                }
-            }
-            catch (Exception ex)
-            {
-                AppendLog($"Error al guardar configuración: {ex.Message}");
-            }
-        }
-
-        private void ChkStartWithWindows_CheckedChanged(object sender, EventArgs e)
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, true);
-                if (key != null)
-                {
-                    if (chkStartWithWindows.Checked)
-                    {
-                        string runCommand = $"\"{Application.ExecutablePath}\" --minimized";
-                        key.SetValue(AppRegistryName, runCommand);
-                    }
-                    else
-                    {
-                        key.DeleteValue(AppRegistryName, false);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                AppendLog($"Error al configurar inicio automático: {ex.Message}");
-            }
-        }
-
-        private void ChkStealthMode_CheckedChanged(object sender, EventArgs e)
-        {
-            SavePersistentSettings();
-            if (WindowState == FormWindowState.Minimized || !Visible)
-            {
-                notifyIcon.Visible = !chkStealthMode.Checked;
-            }
-        }
-
-        private void ChkAutoReconnect_CheckedChanged(object sender, EventArgs e)
-        {
-            SavePersistentSettings();
-        }
-
-        private void BtnExitApp_Click(object sender, EventArgs e)
-        {
-            var result = MessageBox.Show(
-                "¿Deseas cerrar TowerShare por completo?\n\nDejará de sincronizar el portapapeles hasta que vuelvas a iniciarlo.",
-                "Salir de TowerShare",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question);
-
-            if (result == DialogResult.Yes)
-            {
-                _isExiting = true;
-                _reconnectTimer.Stop();
-                _hotkeyListener?.Dispose();
-                _clipboardMonitor?.Dispose();
-                _btClient.Dispose();
-                notifyIcon.Visible = false;
-                Application.Exit();
-            }
-        }
-
-        private async Task LoadPairedDevicesAsync()
-        {
-            AppendLog("Buscando dispositivos Bluetooth vinculados en Windows...");
-            cmbDevices.Items.Clear();
-
-            try
-            {
-                var devices = await BluetoothClient.GetPairedDevicesAsync();
-                int selectedIndex = -1;
-
-                for (int i = 0; i < devices.Count; i++)
-                {
-                    cmbDevices.Items.Add(devices[i]);
-                    if (!string.IsNullOrEmpty(_lastConnectedDeviceId) && devices[i].Id == _lastConnectedDeviceId)
-                    {
-                        selectedIndex = i;
-                    }
-                }
-
-                if (selectedIndex >= 0)
-                {
-                    cmbDevices.SelectedIndex = selectedIndex;
-                }
-                else if (cmbDevices.Items.Count > 0)
-                {
-                    cmbDevices.SelectedIndex = 0;
-                }
-
-                AppendLog($"Se encontraron {devices.Count} dispositivos vinculados.");
-            }
-            catch (Exception ex)
-            {
-                AppendLog($"Error al buscar dispositivos: {ex.Message}");
-            }
-        }
-
-        private async void BtnRefresh_Click(object sender, EventArgs e)
-        {
-            await LoadPairedDevicesAsync();
-        }
-
-        private async void BtnConnect_Click(object sender, EventArgs e)
-        {
-            if (_btClient.State == ConnectionState.Connected || _btClient.State == ConnectionState.Connecting)
-            {
-                _reconnectTimer.Stop();
-                _btClient.Disconnect();
-                return;
-            }
-
-            if (cmbDevices.SelectedItem is not BluetoothDeviceInfo selectedDevice)
-            {
-                MessageBox.Show("Por favor selecciona un dispositivo de la lista.", "TowerShare", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            _lastConnectedDeviceId = selectedDevice.Id;
-            _lastConnectedDeviceName = selectedDevice.Name;
-            SavePersistentSettings();
-
-            await ConnectToDeviceAsync(selectedDevice.Id, selectedDevice.Name);
-        }
-
-        private async Task ConnectToDeviceAsync(string deviceId, string deviceName)
-        {
-            btnConnect.Enabled = false;
-            btnRefresh.Enabled = false;
-            cmbDevices.Enabled = false;
-
-            try
-            {
-                await _btClient.ConnectAsync(deviceId, deviceName);
-            }
-            catch (Exception ex)
-            {
-                AppendLog($"Fallo de conexión: {ex.Message}");
-            }
-            finally
-            {
-                btnConnect.Enabled = true;
-                btnRefresh.Enabled = _btClient.State == ConnectionState.Disconnected;
-                cmbDevices.Enabled = _btClient.State == ConnectionState.Disconnected;
-            }
-        }
-
-        private async void OnLocalClipboardChanged(string newText)
-        {
-            if (_btClient.State == ConnectionState.Connected)
-            {
-                AppendLog($"Copiado en Windows: \"{(newText.Length > 40 ? newText.Substring(0, 40) + "..." : newText)}\"");
-                await _btClient.SendTextAsync(newText);
-            }
-        }
-
-        private void OnBluetoothMessageReceived(string receivedText)
-        {
-            if (InvokeRequired)
-            {
-                Invoke(new Action(() => OnBluetoothMessageReceived(receivedText)));
-                return;
-            }
-
-            _clipboardMonitor?.SetClipboardTextFromRemote(receivedText);
-            AppendLog($"Recibido de Android y copiado al portapapeles local: \"{(receivedText.Length > 40 ? receivedText.Substring(0, 40) + "..." : receivedText)}\"");
-        }
-
-        private void OnBluetoothStateChanged(ConnectionState state, string? deviceName)
-        {
-            if (InvokeRequired)
-            {
-                Invoke(new Action(() => OnBluetoothStateChanged(state, deviceName)));
-                return;
-            }
-
-            switch (state)
-            {
-                case ConnectionState.Connected:
-                    lblStatus.Text = $"Conectado a {deviceName}";
-                    lblStatus.ForeColor = Color.DarkGreen;
-                    btnConnect.Text = "Desconectar";
-                    notifyIcon.Text = $"TowerShare: Conectado a {deviceName}";
-                    _reconnectTimer.Stop();
-                    break;
-
-                case ConnectionState.Connecting:
-                    lblStatus.Text = $"Conectando a {deviceName}...";
-                    lblStatus.ForeColor = Color.DarkOrange;
-                    btnConnect.Text = "Cancelar";
-                    notifyIcon.Text = "TowerShare: Conectando...";
-                    break;
-
-                case ConnectionState.Disconnected:
-                    lblStatus.Text = "Desconectado";
-                    lblStatus.ForeColor = Color.DarkRed;
-                    btnConnect.Text = "Conectar";
-                    notifyIcon.Text = "TowerShare (Desconectado)";
-                    btnRefresh.Enabled = true;
-                    cmbDevices.Enabled = true;
-
-                    if (chkAutoReconnect.Checked && !string.IsNullOrEmpty(_lastConnectedDeviceId) && !_isExiting)
-                    {
-                        _reconnectTimer.Start();
-                    }
-                    break;
-            }
-        }
-
-        private async void ReconnectTimer_Tick(object? sender, EventArgs e)
-        {
-            if (_btClient.State == ConnectionState.Disconnected && !string.IsNullOrEmpty(_lastConnectedDeviceId) && chkAutoReconnect.Checked)
-            {
-                AppendLog("Reintentando conexión automática con el celular...");
-                await ConnectToDeviceAsync(_lastConnectedDeviceId, _lastConnectedDeviceName ?? "Android");
-            }
-        }
-
-        private void AppendLog(string message)
-        {
-            if (InvokeRequired)
-            {
-                Invoke(new Action(() => AppendLog(message)));
-                return;
-            }
-
-            txtLog.AppendText(message + Environment.NewLine);
-        }
-
-        private void BtnClearLog_Click(object sender, EventArgs e)
-        {
-            txtLog.Clear();
-        }
-
-        private void MainForm_Resize(object sender, EventArgs e)
-        {
-            // Al minimizar la ventana, se oculta de la barra de tareas
-            if (WindowState == FormWindowState.Minimized && chkStartMinimized.Checked)
-            {
-                Hide();
-                ShowInTaskbar = false;
-
-                // Modo Fantasma: se quita también de la bandeja del sistema (flecha ^)
-                if (chkStealthMode.Checked)
-                {
-                    notifyIcon.Visible = false;
-                }
-            }
-        }
-
-        private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
-        {
-            // Cerrar con la 'X' minimiza a segundo plano silencioso
-            if (!_isExiting && chkStartMinimized.Checked && e.CloseReason == CloseReason.UserClosing)
-            {
-                e.Cancel = true;
-                Hide();
-                ShowInTaskbar = false;
-
-                // Modo Fantasma: se quita también de la bandeja del sistema (flecha ^)
-                if (chkStealthMode.Checked)
-                {
-                    notifyIcon.Visible = false;
-                }
-                return;
-            }
-
-            _isExiting = true;
-            _hotkeyListener?.Dispose();
-            _reconnectTimer.Stop();
-            _clipboardMonitor?.Dispose();
-            _btClient.Dispose();
-            notifyIcon.Visible = false;
         }
 
         private void RestoreWindow()
@@ -463,26 +666,124 @@ namespace TowerShareWindows
             Show();
             WindowState = FormWindowState.Normal;
             ShowInTaskbar = true;
-            notifyIcon.Visible = true; // Visible temporalmente mientras la ventana de configuración está abierta
+            notifyIcon.Visible = true;
             BringToFront();
             Activate();
         }
 
-        private void NotifyIcon_DoubleClick(object sender, EventArgs e)
+        private void ChkStartWithWindows_CheckedChanged(object? sender, EventArgs e)
         {
-            RestoreWindow();
-        }
-
-        private void TrayMenuOpen_Click(object sender, EventArgs e)
-        {
-            RestoreWindow();
-        }
-
-        private async void TrayMenuReconnect_Click(object sender, EventArgs e)
-        {
-            if (!string.IsNullOrEmpty(_lastConnectedDeviceId))
+            if (_isLoadingSettings) return;
+            try
             {
-                await ConnectToDeviceAsync(_lastConnectedDeviceId, _lastConnectedDeviceName ?? "Android");
+                using var key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, true);
+                if (key == null) return;
+                if (chkStartWithWindows.Checked)
+                {
+                    key.SetValue(AppRegistryName, $"\"{Application.ExecutablePath}\" --minimized");
+                }
+                else
+                {
+                    key.DeleteValue(AppRegistryName, false);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"Error autoinicio: {ex.Message}");
+            }
+        }
+
+        private void ChkStealthMode_CheckedChanged(object? sender, EventArgs e)
+        {
+            SaveAllSettings();
+            if (!Visible || WindowState == FormWindowState.Minimized)
+            {
+                notifyIcon.Visible = !chkStealthMode.Checked;
+            }
+        }
+
+        private void ChkAutoReconnect_CheckedChanged(object? sender, EventArgs e) => SaveAllSettings();
+        private void ChkStartMinimized_CheckedChanged(object? sender, EventArgs e) => SaveAllSettings();
+
+        private void BtnSendNow_Click(object? sender, EventArgs e) => ForceSendCurrentClipboard();
+        private void TrayMenuSendNow_Click(object? sender, EventArgs e) => ForceSendCurrentClipboard();
+
+        private void BtnToggleLog_Click(object? sender, EventArgs e)
+        {
+            _logExpanded = !_logExpanded;
+            pnlLog.Visible = _logExpanded;
+            btnToggleLog.Text = _logExpanded ? "▴ Ocultar" : "▾ Registro";
+            UpdateFormHeight();
+        }
+
+        private void BtnClearLog_Click(object? sender, EventArgs e) => txtLog.Clear();
+
+        private void AppendLog(string message)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { Invoke(new Action(() => AppendLog(message))); } catch { }
+                return;
+            }
+            txtLog.AppendText(message + Environment.NewLine);
+        }
+
+        private void BtnExitApp_Click(object? sender, EventArgs e)
+        {
+            _isExiting = true;
+            ShutdownCleanly();
+            Application.Exit();
+        }
+
+        private void MainForm_Resize(object? sender, EventArgs e)
+        {
+            if (WindowState == FormWindowState.Minimized && chkStartMinimized.Checked)
+            {
+                Hide();
+                ShowInTaskbar = false;
+                notifyIcon.Visible = !chkStealthMode.Checked;
+            }
+        }
+
+        private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
+        {
+            if (!_isExiting && chkStartMinimized.Checked && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                ShowInTaskbar = false;
+                notifyIcon.Visible = !chkStealthMode.Checked;
+                return;
+            }
+            _isExiting = true;
+            ShutdownCleanly();
+        }
+
+        private void ShutdownCleanly()
+        {
+            SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
+            SystemEvents.SessionSwitch -= OnSystemSessionSwitch;
+            _reconnectTimer.Stop();
+            _hotkeyListener?.Dispose();
+            _clipboardMonitor?.Dispose();
+            _btClient.Dispose();
+            _cloudClient.Dispose();
+            notifyIcon.Visible = false;
+        }
+
+        private void NotifyIcon_DoubleClick(object? sender, EventArgs e) => RestoreWindow();
+        private void TrayMenuOpen_Click(object? sender, EventArgs e) => RestoreWindow();
+
+        private async void TrayMenuReconnect_Click(object? sender, EventArgs e)
+        {
+            if (_settings.Mode == "cloud")
+            {
+                await TryAutoConnectCloudAsync();
+            }
+            else if (!string.IsNullOrEmpty(_settings.LastDeviceId))
+            {
+                await ConnectBluetoothDeviceAsync(_settings.LastDeviceId, _settings.LastDeviceName ?? "Android");
             }
             else
             {
@@ -490,10 +791,11 @@ namespace TowerShareWindows
             }
         }
 
-        private void TrayMenuExit_Click(object sender, EventArgs e)
+        private void TrayMenuExit_Click(object? sender, EventArgs e)
         {
             _isExiting = true;
-            Close();
+            ShutdownCleanly();
+            Application.Exit();
         }
     }
 }
