@@ -30,7 +30,17 @@ function normalizeEmail(rawUser) {
 }
 
 function normalizeDbUrl(rawUrl) {
-  return rawUrl.trim().replace(/\/\.json$/i, "").replace(/\/+$/, "");
+  let clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  if (!/^https?:\/\//i.test(clean)) {
+    clean = `https://${clean}`;
+  }
+  try {
+    const parsed = new URL(clean);
+    return parsed.origin.replace(/\/+$/, "");
+  } catch (_) {
+    return clean.replace(/\/\.json$/i, "").replace(/\/+$/, "");
+  }
 }
 
 async function refreshUI() {
@@ -77,11 +87,17 @@ btnLogin.addEventListener("click", async () => {
     showError("Ingresa la URL de Realtime Database y el Web API Key de Firebase.");
     return;
   }
+  if (firebaseDbUrl.includes("console.firebase.google.com")) {
+    cfgBox.classList.remove("hidden");
+    showError("Usa la URL de Realtime Database (*.firebaseio.com o *.firebasedatabase.app), no la de la consola.");
+    return;
+  }
   if (!userRaw || !password) {
     showError("Ingresa tu usuario y contraseña.");
     return;
   }
 
+  dbUrlInput.value = firebaseDbUrl;
   btnLogin.disabled = true;
   btnLogin.textContent = "Conectando...";
 
@@ -104,6 +120,22 @@ btnLogin.addEventListener("click", async () => {
     if (!resp.ok || !payload?.idToken || !payload?.localId) {
       const apiMsg = payload?.error?.message || "Credenciales inválidas.";
       throw new Error(apiMsg);
+    }
+
+    // Verificar también que la Firebase DB URL y las Rules permitan leer /clips/$uid
+    const probeResp = await fetch(
+      `${firebaseDbUrl}/clips/${encodeURIComponent(payload.localId)}.json?auth=${encodeURIComponent(payload.idToken)}&shallow=true`
+    );
+    if (!probeResp.ok) {
+      const probeErr = await probeResp.json().catch(() => ({}));
+      const errDetail = typeof probeErr?.error === "string" ? probeErr.error : probeErr?.error?.message;
+      if (probeResp.status === 401 || probeResp.status === 403) {
+        throw new Error(`Permiso denegado en Firebase Rules (${probeResp.status}${errDetail ? `: ${errDetail}` : ""}).`);
+      }
+      if (probeResp.status === 404) {
+        throw new Error("Base de datos no encontrada (404). Revisa tu Firebase DB URL.");
+      }
+      throw new Error(`Error Firebase RTDB (${probeResp.status}${errDetail ? `: ${errDetail}` : ""}).`);
     }
 
     const expiresInSec = Number(payload.expiresIn) || 3600;

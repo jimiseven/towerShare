@@ -14,7 +14,16 @@ let lastSentText = "";
 let lastSentAt = 0;
 
 function normalizeDbUrl(rawUrl) {
-  return String(rawUrl || "").trim().replace(/\/\.json$/i, "").replace(/\/+$/, "");
+  let clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  if (!/^https?:\/\//i.test(clean)) {
+    clean = `https://${clean}`;
+  }
+  try {
+    return new URL(clean).origin.replace(/\/+$/, "");
+  } catch (_) {
+    return clean.replace(/\/\.json$/i, "").replace(/\/+$/, "");
+  }
 }
 
 function updateBadge(status) {

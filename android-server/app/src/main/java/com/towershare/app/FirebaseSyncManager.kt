@@ -16,6 +16,7 @@ import okhttp3.Call
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -44,8 +45,9 @@ class FirebaseSyncManager(context: Context) {
         .build()
 
     private val sseClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(50, TimeUnit.SECONDS) // Firebase envía keep-alive cada 30s
+        .protocols(listOf(Protocol.HTTP_1_1))
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
@@ -75,11 +77,29 @@ class FirebaseSyncManager(context: Context) {
     private var currentSourceDevice: String = ""
     private var currentUpdatedAt: JsonElement? = null
 
+    private fun extractFirebaseError(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        return try {
+            val el = json.parseToJsonElement(rawBody) as? JsonObject ?: return null
+            val err = el["error"] ?: return null
+            when (err) {
+                is JsonPrimitive -> err.content
+                is JsonObject -> err["message"]?.jsonPrimitive?.content
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun login(dbUrl: String, apiKey: String, rawUsername: String, password: String): String {
         val cleanUrl = CloudSessionStore.normalizeDbUrl(dbUrl)
         val cleanKey = apiKey.trim()
         require(cleanUrl.isNotEmpty() && cleanKey.isNotEmpty()) {
             "Configura la URL de Firebase Database y el Web API Key."
+        }
+        require(!cleanUrl.contains("console.firebase.google.com", ignoreCase = true)) {
+            "Usa la URL de Realtime Database (*.firebaseio.com o *.firebasedatabase.app), no la de la consola."
         }
 
         val email = CloudSessionStore.normalizeEmail(rawUsername)
@@ -116,6 +136,26 @@ class FirebaseSyncManager(context: Context) {
 
             if (idToken.isEmpty() || localId.isEmpty()) {
                 throw IllegalStateException("Respuesta inválida de Firebase Auth.")
+            }
+
+            // Verificar que la Realtime Database URL sea alcanzable y las Rules permitan acceso al usuario
+            val encodedUid = URLEncoder.encode(localId, "UTF-8")
+            val encodedToken = URLEncoder.encode(idToken, "UTF-8")
+            val probeReq = Request.Builder()
+                .url("$cleanUrl/clips/$encodedUid.json?auth=$encodedToken&shallow=true")
+                .get()
+                .build()
+            restClient.newCall(probeReq).execute().use { probeResp ->
+                val probeBody = probeResp.body?.string().orEmpty()
+                if (!probeResp.isSuccessful) {
+                    val fbErr = extractFirebaseError(probeBody)
+                    val detail = when (probeResp.code) {
+                        401, 403 -> "Permiso denegado en Firebase Rules (${probeResp.code}${fbErr?.let { ": $it" } ?: ""}). Publica firebase/database.rules.json."
+                        404 -> "Base de datos no encontrada (404). Revisa tu Firebase DB URL."
+                        else -> "Error RTDB HTTP ${probeResp.code}${fbErr?.let { ": $it" } ?: ""}"
+                    }
+                    throw IllegalStateException(detail)
+                }
             }
 
             store.firebaseDbUrl = cleanUrl
@@ -274,6 +314,7 @@ class FirebaseSyncManager(context: Context) {
         val req = Request.Builder()
             .url("$dbUrl/clips/$encodedUid.json?auth=$encodedToken")
             .header("Accept", "text/event-stream")
+            .header("Accept-Encoding", "identity")
             .header("Cache-Control", "no-cache")
             .get()
             .build()
@@ -285,11 +326,17 @@ class FirebaseSyncManager(context: Context) {
         try {
             call.execute().use { resp ->
                 if (resp.code == 401 || resp.code == 403) {
-                    ensureValidSession(forceRefresh = true)
-                    throw IOException("Token Firebase expirado (${resp.code})")
+                    val errText = extractFirebaseError(resp.body?.string().orEmpty())
+                    val refreshed = ensureValidSession(forceRefresh = true)
+                    val prefix = if (errText != null) "Firebase ${resp.code} ($errText)" else "Firebase ${resp.code} (Token/Rules)"
+                    if (refreshed == null) {
+                        throw IOException("$prefix - vuelve a iniciar sesión")
+                    }
+                    throw IOException(prefix)
                 }
                 if (!resp.isSuccessful) {
-                    throw IOException("HTTP ${resp.code} conectando SSE")
+                    val errText = extractFirebaseError(resp.body?.string().orEmpty())
+                    throw IOException("HTTP ${resp.code}${errText?.let { ": $it" } ?: " conectando SSE"}")
                 }
 
                 val source = resp.body?.source() ?: throw IOException("Stream vacío")
@@ -349,14 +396,16 @@ class FirebaseSyncManager(context: Context) {
                 }
             }
         } catch (e: Exception) {
-            isStreamHealthy = false
+            if (sseCall === call) {
+                isStreamHealthy = false
+            }
             if (call.isCanceled()) {
                 return@withContext
             }
             throw e
         } finally {
-            isStreamHealthy = false
             if (sseCall === call) {
+                isStreamHealthy = false
                 sseCall = null
             }
         }

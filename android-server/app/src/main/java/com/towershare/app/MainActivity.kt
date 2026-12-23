@@ -248,6 +248,7 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) {
                     syncManager.login(url, key, user, password)
                 }
+                binding.etSupabaseUrl.setText(sessionStore.firebaseDbUrl)
                 binding.etCloudPassword.setText("")
                 Toast.makeText(this@MainActivity, "Sesión iniciada correctamente", Toast.LENGTH_SHORT).show()
                 refreshAllStates()

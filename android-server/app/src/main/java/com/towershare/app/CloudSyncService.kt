@@ -137,6 +137,7 @@ class CloudSyncService : Service() {
         lastReconnectAttemptMs = now
 
         connectJob?.cancel()
+        syncManager.disconnectRealtime()
         connectJob = serviceScope.launch {
             while (isActive && isRunning) {
                 try {
@@ -157,7 +158,7 @@ class CloudSyncService : Service() {
                 } catch (e: Exception) {
                     e.printStackTrace()
                     isConnected = false
-                    statusText = "Sin conexión. Reintentando..."
+                    statusText = formatConnectionError(e)
                     updateNotification(statusText)
                     notifyState()
                     delay(4000)
@@ -238,6 +239,28 @@ class CloudSyncService : Service() {
         }
     }
 
+    private fun formatConnectionError(e: Exception): String {
+        val msg = e.message?.trim().orEmpty()
+        return when {
+            msg.contains("401") || msg.contains("403") || msg.contains("Permission denied", ignoreCase = true) ->
+                "Sin permiso Firebase ($msg)"
+            msg.contains("404") ->
+                "DB URL no encontrada (404)"
+            e is IllegalArgumentException ->
+                "DB URL inválida. Revisa el formato"
+            e is java.net.UnknownHostException ->
+                "Sin DNS/Internet hacia Firebase"
+            e is javax.net.ssl.SSLException ->
+                "Error TLS/Certificado en esta red"
+            e is java.net.SocketTimeoutException ->
+                "Timeout conectando a Firebase. Reintentando..."
+            msg.isNotEmpty() ->
+                "Sin conexión: ${msg.take(70)}"
+            else ->
+                "Sin conexión (${e.javaClass.simpleName}). Reintentando..."
+        }
+    }
+
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
@@ -252,10 +275,11 @@ class CloudSyncService : Service() {
             }
 
             override fun onLost(network: Network) {
+                val lostActive = (activeNetwork == null || activeNetwork == network)
                 if (activeNetwork == network) {
                     activeNetwork = null
                 }
-                if (isRunning) {
+                if (isRunning && lostActive && cm.activeNetwork == null) {
                     isConnected = false
                     statusText = "Red perdida. Esperando conexión..."
                     updateNotification(statusText)
@@ -264,14 +288,20 @@ class CloudSyncService : Service() {
             }
         }
 
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
         try {
-            cm.registerNetworkCallback(request, callback)
+            cm.registerDefaultNetworkCallback(callback)
             networkCallback = callback
         } catch (e: Exception) {
             e.printStackTrace()
+            try {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(request, callback)
+                networkCallback = callback
+            } catch (fallbackEx: Exception) {
+                fallbackEx.printStackTrace()
+            }
         }
     }
 

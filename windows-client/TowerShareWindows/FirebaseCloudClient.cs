@@ -65,7 +65,18 @@ namespace TowerShareWindows
 
         public static string NormalizeDbUrl(string rawUrl)
         {
-            string clean = rawUrl.Trim().TrimEnd('/');
+            string clean = rawUrl.Trim();
+            if (string.IsNullOrEmpty(clean)) return string.Empty;
+            if (!clean.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !clean.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                clean = "https://" + clean;
+            }
+            if (Uri.TryCreate(clean, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host))
+            {
+                string portPart = uri.IsDefaultPort ? string.Empty : $":{uri.Port}";
+                return $"{uri.Scheme.ToLowerInvariant()}://{uri.Host}{portPart}";
+            }
             if (clean.EndsWith("/.json", StringComparison.OrdinalIgnoreCase))
             {
                 clean = clean.Substring(0, clean.Length - "/.json".Length);

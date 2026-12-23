@@ -46,10 +46,26 @@ class CloudSessionStore(context: Context) {
         }
 
         fun normalizeDbUrl(rawUrl: String): String {
-            return rawUrl.trim()
-                .removeSuffix("/.json")
-                .removeSuffix(".json")
-                .trimEnd('/')
+            var clean = rawUrl.trim()
+            if (clean.isEmpty()) return ""
+            if (!clean.startsWith("http://", ignoreCase = true) &&
+                !clean.startsWith("https://", ignoreCase = true)
+            ) {
+                clean = "https://$clean"
+            }
+            return try {
+                val uri = java.net.URI(clean)
+                val host = uri.host
+                if (!host.isNullOrEmpty()) {
+                    val scheme = uri.scheme?.lowercase() ?: "https"
+                    val portPart = if (uri.port != -1) ":${uri.port}" else ""
+                    "$scheme://$host$portPart"
+                } else {
+                    clean.removeSuffix("/.json").removeSuffix(".json").trimEnd('/')
+                }
+            } catch (_: Exception) {
+                clean.removeSuffix("/.json").removeSuffix(".json").trimEnd('/')
+            }
         }
     }
 
